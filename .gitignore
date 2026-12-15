@@ -1,0 +1,45 @@
+# direnv
+.envrc
+
+# vscode
+.vscode/
+
+# idea
+.idea/
+
+# npm
+node_modules
+
+# hugo
+.hugo/public/
+.hugo/resources/_gen
+.hugo/static/pagefind/
+.hugo_build.lock
+
+# coverage
+.coverage
+
+# python
+__pycache__/
+
+# executable
+mcp-toolbox
+toolbox
+toolbox.exe
+**/test.db
+
+# Studio: local databases, credentials, generated bundles and review screenshots
+/*.db
+/*.db-*
+/*.sqlite
+/*.sqlite-*
+/.env
+/.env.*
+!/.env.example
+/.impeccable/shots/
+/web/*/dist/
+/web/**/*.tsbuildinfo
+/studio
+/studio.exe
+/database-mcp-studio
+/database-mcp-studio.exe

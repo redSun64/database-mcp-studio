@@ -1,0 +1,270 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/googleapis/mcp-toolbox/internal/group"
+	"github.com/googleapis/mcp-toolbox/internal/log"
+	"github.com/googleapis/mcp-toolbox/internal/server"
+	"github.com/googleapis/mcp-toolbox/internal/server/primitives"
+	"github.com/googleapis/mcp-toolbox/internal/sources"
+	studioconfig "github.com/googleapis/mcp-toolbox/internal/studio/config"
+	"github.com/googleapis/mcp-toolbox/internal/studio/crypto"
+	"github.com/googleapis/mcp-toolbox/internal/studio/store"
+	"github.com/googleapis/mcp-toolbox/internal/telemetry"
+	"github.com/googleapis/mcp-toolbox/internal/util"
+)
+
+const defaultDrainTimeout = 30 * time.Second
+
+// EndpointRuntime represents an active published MCP Endpoint within a TenantRuntime.
+type EndpointRuntime struct {
+	ID             string
+	Slug           string
+	Name           string
+	AuthMode       string
+	Group          group.Group
+	AllowedTools   map[string]struct{}
+	AllowedUINames map[string]struct{}
+	AllowedUIURIs  map[string]struct{}
+}
+
+// AllowsUIResource reports whether the given URI is explicitly bound to this Endpoint.
+func (e EndpointRuntime) AllowsUIResource(uri string) bool {
+	_, ok := e.AllowedUIURIs[uri]
+	return ok
+}
+
+// TenantRuntime is an immutable, reference-counted runtime snapshot for one tenant.
+type TenantRuntime struct {
+	TenantID     string
+	TenantSlug   string
+	Version      int
+	PrimitiveMgr *primitives.PrimitiveManager
+	Sources      map[string]sources.Source
+	Endpoints    map[string]EndpointRuntime
+
+	mu        sync.Mutex
+	refs      int64
+	retired   bool
+	drained   chan struct{}
+	closeOnce sync.Once
+}
+
+func newTenantRuntime(
+	tenantID, tenantSlug string,
+	version int,
+	pm *primitives.PrimitiveManager,
+	srcs map[string]sources.Source,
+	endpoints map[string]EndpointRuntime,
+) *TenantRuntime {
+	return &TenantRuntime{
+		TenantID:     tenantID,
+		TenantSlug:   tenantSlug,
+		Version:      version,
+		PrimitiveMgr: pm,
+		Sources:      srcs,
+		Endpoints:    endpoints,
+		drained:      make(chan struct{}),
+	}
+}
+
+// Acquire increments the in-flight request counter unless the runtime is retired.
+func (r *TenantRuntime) Acquire() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.retired {
+		return false
+	}
+	r.refs++
+	return true
+}
+
+// Release decrements the in-flight request counter and signals drain completion if retired.
+func (r *TenantRuntime) Release() {
+	r.mu.Lock()
+	r.refs--
+	shouldClose := r.retired && r.refs == 0
+	r.mu.Unlock()
+	if shouldClose {
+		r.closeOnce.Do(func() { close(r.drained) })
+	}
+}
+
+// InFlight returns the current number of active requests using this snapshot.
+func (r *TenantRuntime) InFlight() int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.refs
+}
+
+// RetireAndClose prevents new acquisitions, waits up to timeout for active requests to drain,
+// and closes all underlying source connection pools.
+func (r *TenantRuntime) RetireAndClose(timeout time.Duration) error {
+	r.mu.Lock()
+	r.retired = true
+	noRefs := r.refs == 0
+	r.mu.Unlock()
+
+	if noRefs {
+		r.closeOnce.Do(func() { close(r.drained) })
+	} else {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case <-r.drained:
+		case <-timer.C:
+		}
+	}
+	return CloseAllSources(r.Sources)
+}
+
+// TenantRuntimeManager manages isolated per-tenant PrimitiveManagers and handles atomic hot-swaps.
+type TenantRuntimeManager struct {
+	mu              sync.RWMutex
+	runtimes        map[string]*TenantRuntime // keyed by tenant slug
+	cipher          *crypto.Cipher
+	logger          log.Logger
+	instrumentation *telemetry.Instrumentation
+	drainTimeout    time.Duration
+}
+
+// NewManager creates a TenantRuntimeManager.
+func NewManager(cipher *crypto.Cipher, logger log.Logger, instrumentation *telemetry.Instrumentation) *TenantRuntimeManager {
+	return &TenantRuntimeManager{
+		runtimes:        make(map[string]*TenantRuntime),
+		cipher:          cipher,
+		logger:          logger,
+		instrumentation: instrumentation,
+		drainTimeout:    defaultDrainTimeout,
+	}
+}
+
+// Publish builds and validates a new TenantRuntime from snap, atomically swaps it in,
+// and asynchronously drains and closes the previous snapshot. If validation or source
+// initialization fails, the previously active runtime remains untouched.
+func (m *TenantRuntimeManager) Publish(ctx context.Context, snap store.TenantSnapshot, version int) (*TenantRuntime, error) {
+	if snap.Tenant.Status != "" && snap.Tenant.Status != store.TenantStatusActive {
+		return nil, fmt.Errorf("tenant %q is not active (status=%s)", snap.Tenant.Slug, snap.Tenant.Status)
+	}
+
+	initCtx := util.WithLogger(ctx, m.logger)
+	initCtx = util.WithInstrumentation(initCtx, m.instrumentation)
+
+	srvCfg, epMetas, err := studioconfig.BuildServerConfig(initCtx, snap, m.cipher)
+	if err != nil {
+		return nil, fmt.Errorf("build config: %w", err)
+	}
+
+	sourcesMap, authServicesMap, embeddingModelsMap, toolsMap, promptsMap, resourcesMap, resourceTemplatesMap, groupsMap, err := server.InitializeConfigs(initCtx, srvCfg)
+	if err != nil {
+		_ = CloseAllSources(sourcesMap)
+		return nil, fmt.Errorf("initialize primitives: %w", err)
+	}
+
+	endpoints := make(map[string]EndpointRuntime, len(epMetas))
+	for slug, meta := range epMetas {
+		g, ok := groupsMap[slug]
+		if !ok {
+			_ = CloseAllSources(sourcesMap)
+			return nil, fmt.Errorf("missing initialized group for endpoint %q", slug)
+		}
+		endpoints[slug] = EndpointRuntime{
+			ID:             meta.ID,
+			Slug:           meta.Slug,
+			Name:           meta.Name,
+			AuthMode:       meta.AuthMode,
+			Group:          g,
+			AllowedTools:   meta.AllowedTools,
+			AllowedUINames: meta.AllowedUINames,
+			AllowedUIURIs:  meta.AllowedUIURIs,
+		}
+	}
+
+	pm := primitives.NewPrimitiveManager(
+		sourcesMap,
+		authServicesMap,
+		embeddingModelsMap,
+		toolsMap,
+		promptsMap,
+		resourcesMap,
+		resourceTemplatesMap,
+		groupsMap,
+	)
+
+	next := newTenantRuntime(snap.Tenant.ID, snap.Tenant.Slug, version, pm, sourcesMap, endpoints)
+
+	m.mu.Lock()
+	prev := m.runtimes[snap.Tenant.Slug]
+	m.runtimes[snap.Tenant.Slug] = next
+	m.mu.Unlock()
+
+	if prev != nil {
+		go func(old *TenantRuntime) {
+			if err := old.RetireAndClose(m.drainTimeout); err != nil && m.logger != nil {
+				m.logger.WarnContext(context.Background(), fmt.Sprintf("error closing retired runtime for tenant %q v%d: %v", old.TenantSlug, old.Version, err))
+			}
+		}(prev)
+	}
+
+	return next, nil
+}
+
+// Acquire returns a reference-counted handle to the active TenantRuntime for tenantSlug.
+// Callers MUST call Release() on the returned runtime when done.
+func (m *TenantRuntimeManager) Acquire(tenantSlug string) (*TenantRuntime, bool) {
+	for attempt := 0; attempt < 3; attempt++ {
+		m.mu.RLock()
+		rt, ok := m.runtimes[tenantSlug]
+		m.mu.RUnlock()
+		if !ok || rt == nil {
+			return nil, false
+		}
+		if rt.Acquire() {
+			return rt, true
+		}
+	}
+	return nil, false
+}
+
+// RetireTenant removes and closes a tenant's active runtime if present.
+func (m *TenantRuntimeManager) RetireTenant(tenantSlug string) error {
+	m.mu.Lock()
+	rt := m.runtimes[tenantSlug]
+	delete(m.runtimes, tenantSlug)
+	m.mu.Unlock()
+	if rt == nil {
+		return nil
+	}
+	return rt.RetireAndClose(m.drainTimeout)
+}
+
+// Shutdown drains and closes all tenant runtimes.
+func (m *TenantRuntimeManager) Shutdown(ctx context.Context) error {
+	m.mu.Lock()
+	all := make([]*TenantRuntime, 0, len(m.runtimes))
+	for k, rt := range m.runtimes {
+		all = append(all, rt)
+		delete(m.runtimes, k)
+	}
+	m.mu.Unlock()
+
+	timeout := m.drainTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		if rem := time.Until(deadline); rem > 0 && rem < timeout {
+			timeout = rem
+		}
+	}
+
+	var errs []error
+	for _, rt := range all {
+		if err := rt.RetireAndClose(timeout); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}

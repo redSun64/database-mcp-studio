@@ -1,0 +1,8 @@
+packages:
+  - "studio"
+  - "app-renderer"
+  - "packages/*"
+
+allowBuilds:
+  "@modelcontextprotocol/ext-apps": true
+  esbuild: true

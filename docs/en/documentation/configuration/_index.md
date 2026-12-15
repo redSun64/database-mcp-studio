@@ -1,0 +1,210 @@
+---
+title: "Configuration"
+type: docs
+weight: 3
+description: >
+  How to configure Toolbox's tools.yaml file.
+---
+
+The primary way to configure Toolbox is through the `tools.yaml` file. If you
+have multiple files, you can tell toolbox which to load with the `--config
+tools.yaml` flag.
+
+### Using Environment Variables
+
+To avoid hardcoding certain secret fields like passwords, usernames, API keys
+etc., you could use environment variables instead with the format `${ENV_NAME}`.
+
+```yaml
+user: ${USER_NAME}
+password: ${PASSWORD}
+```
+
+A variable referenced as `${ENV_NAME}` is required: Toolbox fails to start if it
+is unset or set to an empty value (`""`).
+
+A default value can be specified like `${ENV_NAME:default}`. The default is used
+when the variable is unset or set to an empty value (`""`). Use `${ENV_NAME:}`
+to make a variable optional and allow an empty value.
+
+```yaml
+port: ${DB_PORT:3306}
+role: ${DB_ROLE:}
+```
+
+### Sources
+
+The `source` kind of your `tools.yaml` defines what data source your
+Toolbox should have access to. Most tools will have at least one source to
+execute against.
+
+```yaml
+kind: source
+name: my-pg-source
+type: postgres
+host: 127.0.0.1
+port: 5432
+database: toolbox_db
+user: ${USER_NAME}
+password: ${PASSWORD}
+```
+
+For more details on configuring different types of sources, see the
+[Sources](./sources/_index.md).
+
+### Tools
+
+The `tool` kind of your `tools.yaml` defines the actions your agent can
+take: what type of tool it is, which source(s) it affects, what parameters it
+uses, etc.
+
+```yaml
+kind: tool
+name: search-hotels-by-name
+type: postgres-sql
+source: my-pg-source
+description: Search for hotels based on name.
+parameters:
+  - name: name
+    type: string
+    description: The name of the hotel.
+statement: SELECT * FROM hotels WHERE name ILIKE '%' || $1 || '%';
+```
+
+For more details on configuring different types of tools, see the
+[Tools](./tools/_index.md).
+
+### Toolsets
+
+The `toolset` kind of your `tools.yaml` allows you to define groups of tools
+that you want to be able to load together. This can be useful for defining
+different sets for different agents or different applications.
+
+```yaml
+kind: toolset
+name: my_first_toolset
+tools:
+  - my_first_tool
+  - my_second_tool
+---
+kind: toolset
+name: my_second_toolset
+tools:
+  - my_second_tool
+  - my_third_tool
+```
+
+### Groups
+
+The `group` kind scopes MCP primitives such as **tools**, **prompts**, **resources**, and **resource templates**
+together under one name, with a `description` used as group metadata. A toolset
+is a tools-only group, so existing `kind: toolset` configs keep working
+unchanged. See [Groups](./groups/_index.md) for details.
+
+```yaml
+kind: group
+name: my_group
+description: Tools, prompts, and resources for a specific task.
+tools:
+  - my_first_tool
+prompts:
+  - my_first_prompt
+resources:
+  - my_first_resource
+resourceTemplates:
+  - my_first_template
+```
+
+### Prompts
+
+The `prompt` kind of your `tools.yaml` defines the templates containing
+structured messages and instructions for interacting with language models.
+
+```yaml
+kind: prompt
+name: code_review
+description: "Asks the LLM to analyze code quality and suggest improvements."
+messages:
+  - content: "Please review the following code for quality, correctness, and potential improvements: \n\n{{.code}}"
+arguments:
+  - name: "code"
+    description: "The code to review"
+```
+
+For more details on configuring different types of prompts, see the
+[Prompts](./prompts/_index.md).
+
+### Resources
+
+The `resource` and `resourceTemplate` kinds define read-only content, files, and parameterized URI patterns that can be discovered and retrieved by MCP clients.
+
+```yaml
+kind: resource
+name: database_schema_ddl
+type: text
+description: "Core table definitions and constraints."
+mimeType: "text/x-sql"
+text: |
+  CREATE TABLE customers (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(255) NOT NULL,
+    email VARCHAR(255) UNIQUE NOT NULL
+  );
+---
+kind: resourceTemplate
+name: server_logs
+type: file
+description: "Application runtime log files."
+uriTemplate: "file:///var/log/{path}"
+allowedPaths:
+  - "/var/log"
+```
+
+For more details on configuring different types of resources, see
+[Resources](./resources/_index.md).
+
+### MCP Apps
+
+Toolbox supports the [MCP Apps](./mcp-apps/) extension (`io.modelcontextprotocol/ui`), allowing standard resources (`kind: resource` or `kind: resourceTemplate`) to function as interactive web applications by setting `ui: true`. Tools can bind to these UI resources so clients render interactive visual interfaces.
+
+For more details, see [MCP Apps](./mcp-apps/).
+
+### Read-Only Configuration
+
+Toolbox provides an end-to-end defense-in-depth architecture to ensure data safety and prevent unintended modifications across both custom tools and prebuilt servers.
+
+For the comprehensive guide covering protocol-level session locks, write tool suppression, and MCP annotations across PostgreSQL, MySQL, AlloyDB, and BigQuery, see the dedicated **[Read-Only Tools Guide](./security/read-only.md)**.
+
+#### Custom Tools and SQL Injection Protection
+
+When creating custom tools (e.g., `postgres-sql` or `mysql-sql`), you should protect them from SQL injections by using parameterized queries. This ensures that the tools only execute the intended query structure and cannot be manipulated to perform data modification operations.
+
+- **Always use placeholders** (like `$1`, `$2` for Postgres or `?` for MySQL) to pass parameters to your SQL statements.
+- **Avoid constructing dynamic SQL** that interpolates user input directly.
+
+**Example (Safe Parameterized Query):**
+
+```yaml
+kind: tool
+name: search-hotels-by-name
+type: postgres-sql
+source: my-pg-source
+description: Search for hotels based on name.
+parameters:
+  - name: name
+    type: string
+    description: The name of the hotel.
+statement: SELECT * FROM hotels WHERE name ILIKE '%' || $1 || '%';
+```
+
+#### Source Read-Only Mode
+
+You can configure read-only access directly at the source level (e.g., `readOnly: true` in your source definition) or via environment variables for prebuilt servers. This establishes an immutable boundary at the database protocol level, ensuring that no modification operations can be performed regardless of tool configuration.
+
+#### Database Permissions
+
+You can further increase safety by making sure the credentials used by Toolbox only have read-only permissions to the database. This ensures that even if a tool is misconfigured or compromised, the database will reject any data modification attempts. This is the most effective way to enforce read-only behavior.
+
+---
+
+## Explore Configuration Modules
