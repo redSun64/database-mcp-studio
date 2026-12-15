@@ -1,18 +1,80 @@
-# Database MCP Studio
+<div align="center">
 
-[English](README.md) · 简体中文
+<h1>Database MCP Studio</h1>
 
-在自托管的 Web 工作台中，把数据库查询、Redis 命令或 HTTP 请求做成 MCP 工具。先在开发数据源上调试，再为每个端点选择可调用的工具，核对变更并发布。支持查看调用日志、审计记录和回滚版本。
+<p><strong>从数据库查询到 MCP 服务，一个可视化工作台。</strong></p>
 
-首次打开时，中文浏览器显示简体中文，其他语言显示英文。点击侧栏底部的 **English** 或 **简体中文** 即可切换。浏览器会记住选择，未保存的草稿会保留。工具名称、SQL、查询结果和服务端返回的错误保留原文。
+<p>连接数据源、构建工具、在线调试、发布 MCP Endpoint — 自托管，无需手写 YAML。</p>
 
-![用 SQLite 调试参数化查询](docs/images/studio-editor.png)
+<p>
+  <a href="https://github.com/redSun64/database-mcp-studio/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/redSun64/database-mcp-studio?style=flat-square&color=6366f1"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square"></a>
+  <a href="https://modelcontextprotocol.io/"><img alt="Model Context Protocol" src="https://img.shields.io/badge/MCP-compatible-18181b?style=flat-square"></a>
+  <a href="docs/STUDIO_DEVELOPMENT.md"><img alt="Self-hosted" src="https://img.shields.io/badge/deployment-self--hosted-0d9488?style=flat-square"></a>
+</p>
 
-## 本地运行
+<p>
+  简体中文 · <a href="README.md">English</a>
+</p>
+
+<p>
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#核心功能">核心功能</a> ·
+  <a href="#工作原理">工作原理</a> ·
+  <a href="#文档">文档</a>
+</p>
+
+<img src="docs/images/studio-editor.png" alt="Database MCP Studio 参数化 SQL 工具编辑与调试界面" width="100%">
+
+<sub>在同一个工作台中编写查询、配置参数并查看真实调试结果。</sub>
+
+</div>
+
+## 为什么选择 Database MCP Studio？
+
+Database MCP Studio 是基于 [MCP Toolbox for Databases](https://github.com/googleapis/mcp-toolbox) 的开源、自托管可视化管理平台。
+
+不再依赖手写 YAML 来管理 MCP 工具。从连接数据源、编写查询、配置参数、在线调试，到独立 Endpoint 的授权和发布，都可以在一个工作台完成。草稿与已发布的配置相互独立。
+
+## 核心功能
+
+| | |
+| :--- | :--- |
+| **数据源管理** <br> 配置连接、测试连通性、浏览数据库 Schema。 | **可视化工具开发** <br> 编写参数化 SQL、Redis/Valkey 命令或 HTTP 工具。 |
+| **调试与 Playground** <br> 输入真实参数调试草稿、查看结果、验证已发布工具。 | **独立 MCP Endpoint** <br> 每个工作区支持多个端点，独立配置工具集合和访问凭据。 |
+| **MCP Apps** <br> 管理 UI Resource、绑定工具，在兼容的 MCP Host 中呈现界面。 | **动态发布与回滚** <br> 核对草稿变更、动态发布运行时配置、回滚历史版本。 |
+| **工作区与日志** <br> 按工作区管理数据源和工具，查看调用日志及审计记录。 | **私有化部署** <br> Go 单二进制内嵌前端及 App 渲染器，支持 SQLite 或 PostgreSQL 元数据。 |
+
+数据源示例：**PostgreSQL、MySQL、SQLite、Redis/Valkey、HTTP**。更多上游集成可参见 [Toolbox 原始文档](README.upstream.md)。
+
+## 工作原理
+
+```mermaid
+flowchart LR
+    A["连接数据源"] --> B["开发工具"]
+    B --> C["在线调试"]
+    C --> D["发布端点"]
+    D --> E["MCP 客户端 / Agent"]
+    D -.-> F["MCP Apps Host"]
+```
+
+一个工作区可以按业务场景暴露多个 MCP Endpoint，例如：
+
+```text
+/mcp/ecommerce/sales
+/mcp/ecommerce/finance
+/mcp/research/analysis
+```
+
+管理平面保存配置并动态发布租户运行时，MCP 客户端访问的是已经发布的端点，而不是编辑中的草稿。实现细节见 [开发与架构指南](docs/STUDIO_DEVELOPMENT.md)。
+
+## 快速开始
 
 准备 Go 1.27.4 或更高版本、Node.js 24 和 pnpm。Go 二进制会内嵌工作台与 MCP App 渲染器，先构建两个前端应用。
 
 ```sh
+git clone https://github.com/redSun64/database-mcp-studio.git
+cd database-mcp-studio
 cd web
 pnpm install --frozen-lockfile
 pnpm build
@@ -31,7 +93,10 @@ go build -o database-mcp-studio.exe ./cmd/studio
 
 打开 [工作台](http://127.0.0.1:8080)，也可检查 [健康状态](http://127.0.0.1:8080/healthz)。默认元数据库为当前目录下的 `toolbox-studio.db`，和工具访问的业务数据库相互独立。可通过 `--db-driver postgres` 和 `--db-dsn` 使用 PostgreSQL 存储元数据。
 
-## 用 SQLite 试跑第一个工具
+> [!WARNING]
+> 默认配置仅供本机演示，管理 API 默认未认证，且未设置主密钥时使用开发回退值。请勿直接暴露到网络。保存真实凭据前请阅读下方部署注意事项。
+
+## 创建第一个 MCP 工具
 
 1. 创建标识为 `demo` 的工作区。添加 SQLite 数据源 `main_db`，文件路径填 `./demo.db`。
 2. 进入 **自定义工具**，新建参数化 SQL 工具 `preview_category`。填入以下查询。
@@ -55,6 +120,34 @@ go build -o database-mcp-studio.exe ./cmd/studio
 
 可选的 [管理 MCP](docs/management-mcp.md) 默认关闭，支持编码助手查看资源元数据、校验工具并创建 SQL 草稿。由人工审核后再调试、授权和发布。
 
+## 文档
+
+| 文档 | 内容 |
+| --- | --- |
+| [Studio 开发指南](docs/STUDIO_DEVELOPMENT.md) | 架构、本地开发及测试 |
+| [技术方案](docs/toolbox-studio-design.md) | 设计目标与路线，部分为规划功能 |
+| [管理 MCP](docs/management-mcp.md) | 可选的编码助手接入方式 |
+| [前端工作区](web/README.md) | 前端构建与开发 |
+| [Toolbox 原始文档](README.upstream.md) | 原始执行引擎、CLI 与 SDK |
+
+## 技术栈
+
+**Go** · **React** · **TypeScript** · **Vite** · **shadcn/ui** · **Monaco Editor** · **SQLite / PostgreSQL**
+
+支持中英文界面，首次打开时自动识别浏览器语言。侧栏可随时切换语言，保留未保存草稿。
+
+## 参与贡献
+
+欢迎提交 Bug、功能建议和 PR。可在 [Issues](https://github.com/redSun64/database-mcp-studio/issues) 中交流，并参考 [贡献指南](CONTRIBUTING.md)。请使用模拟数据，勿提交真实业务数据或凭据。
+
 ## 开发与许可
 
-详见 [开发指南](docs/STUDIO_DEVELOPMENT.md)、[前端说明](web/README.md) 和 [英文文档](README.md)。本项目基于 [Google MCP Toolbox for Databases](https://github.com/googleapis/mcp-toolbox) 独立开发，采用 [Apache-2.0](LICENSE) 许可，保留上游署名。参见 [变更说明](MODIFICATIONS.md)。部分品牌图标来自 [Simple Icons](https://simpleicons.org/)（CC0），商标归各自所有者。
+开发命令及数据库专属行为请参见 [英文 README](README.md) 和 [开发指南](docs/STUDIO_DEVELOPMENT.md)。
+
+本项目基于 [MCP Toolbox for Databases](https://github.com/googleapis/mcp-toolbox/tree/dafefcbc639f5c542e5641d2d37bcacf5e7380fb) 独立开发，**并非 Google 官方发布**。采用 [Apache-2.0](LICENSE) 许可，保留上游署名与版权声明。参见 [变更说明](MODIFICATIONS.md)。部分品牌图标来自 [Simple Icons](https://simpleicons.org/)（CC0），商标归各自所有者。
+
+---
+
+<div align="center">
+  <sub>如果这个项目对你有帮助，欢迎点个 Star ⭐</sub>
+</div>
