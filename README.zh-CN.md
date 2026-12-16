@@ -2,9 +2,9 @@
 
 <h1>Database MCP Studio</h1>
 
-<p><strong>从数据库查询到 MCP 服务，一个可视化工作台。</strong></p>
+<p><strong>把 SQL 查询做成 AI 助手可以调用的 MCP 工具。</strong></p>
 
-<p>连接数据源、构建工具、在线调试、发布 MCP Endpoint — 自托管，无需手写 YAML。</p>
+<p>在自托管工作台中调试参数、查看结果，按端点授权工具，无需手写 YAML。</p>
 
 <p>
   <a href="https://github.com/redSun64/database-mcp-studio/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/redSun64/database-mcp-studio?style=flat-square&color=6366f1"></a>
@@ -26,15 +26,13 @@
 
 <img src="docs/images/studio-editor.png" alt="Database MCP Studio 参数化 SQL 工具编辑与调试界面" width="100%">
 
-<sub>在同一个工作台中编写查询、配置参数并查看真实调试结果。</sub>
+<sub>输入地区 West，调试 top_products，查看销售额排名前五的商品。</sub>
 
 </div>
 
-## 为什么选择 Database MCP Studio？
+Database MCP Studio 基于 [MCP Toolbox for Databases](https://github.com/googleapis/mcp-toolbox)。例如，销售助手只需传入地区就能查询热销商品，开发者可以把 SQL 留在服务端，无需向助手开放任意 SQL 执行权限。
 
-Database MCP Studio 是基于 [MCP Toolbox for Databases](https://github.com/googleapis/mcp-toolbox) 的开源、自托管可视化管理平台。
-
-不再依赖手写 YAML 来管理 MCP 工具。从连接数据源、编写查询、配置参数、在线调试，到独立 Endpoint 的授权和发布，都可以在一个工作台完成。草稿与已发布的配置相互独立。
+界面支持英文和简体中文。首次打开时跟随浏览器语言，之后可从侧栏切换，未保存的草稿会保留。
 
 ## 核心功能
 
@@ -49,24 +47,11 @@ Database MCP Studio 是基于 [MCP Toolbox for Databases](https://github.com/goo
 
 ## 工作原理
 
-```mermaid
-flowchart LR
-    A["连接数据源"] --> B["开发工具"]
-    B --> C["在线调试"]
-    C --> D["发布端点"]
-    D --> E["MCP 客户端 / Agent"]
-    D -.-> F["MCP Apps Host"]
-```
+在 **MCP 端点** 中创建 `reports`，只勾选 `top_products`。内置的 `list_tables` 和 `execute_sql` 保持关闭。发布后，客户端可以查询排行，但不能通过该端点列出数据库表或执行自定义 SQL。
 
-一个工作区可以按业务场景暴露多个 MCP Endpoint，例如：
+![reports 端点仅授权 top_products，未勾选列举表和任意 SQL 工具](docs/images/studio-endpoint.png)
 
-```text
-/mcp/ecommerce/sales
-/mcp/ecommerce/finance
-/mcp/research/analysis
-```
-
-管理平面保存配置并动态发布租户运行时，MCP 客户端访问的是已经发布的端点，而不是编辑中的草稿。实现细节见 [开发与架构指南](docs/STUDIO_DEVELOPMENT.md)。
+调试草稿会访问真实数据源，写入语句可能修改数据。草稿不会改变客户端正在使用的工具。核对变更并发布后，客户端才会看到新版本。详见[开发与架构指南](docs/STUDIO_DEVELOPMENT.md)。
 
 ## 快速开始
 
@@ -98,17 +83,27 @@ go build -o database-mcp-studio.exe ./cmd/studio
 
 ## 创建第一个 MCP 工具
 
-1. 创建标识为 `demo` 的工作区。添加 SQLite 数据源 `main_db`，文件路径填 `./demo.db`。
-2. 进入 **自定义工具**，新建参数化 SQL 工具 `preview_category`。填入以下查询。
+1. 创建标识为 `retail` 的工作区。添加 SQLite 数据源 `sales_db`，文件路径填 `./sales.db`。
+2. 进入 **自定义工具**，新建参数化 SQL 工具 `top_products`。以下查询自带四条示例订单，无需建表。
 
    ```sql
-   SELECT ?1 AS category, ?1 AS repeated
-   WHERE ?1 <> 'test'
+   WITH orders(region, product, total) AS (
+     VALUES ('West', 'Desk lamp', 45),
+            ('West', 'Desk lamp', 35),
+            ('West', 'USB hub', 25),
+            ('East', 'Keyboard', 90)
+   )
+   SELECT product, COUNT(*) AS orders, SUM(total) AS revenue
+   FROM orders
+   WHERE region = ?1
+   GROUP BY product
+   ORDER BY revenue DESC
+   LIMIT 5
    ```
 
-3. 添加字符串参数 `category`。在 **调试** 面板输入 `Office`，点击 **运行调试**。两个字段应都返回 `Office`。调试会访问真实数据源，可能修改数据。
-4. 保存工具，创建使用 Bearer Token 的端点 `reports`，授权该工具并签发端点凭据。核对待发布变更后发布工作区。
-5. 在 MCP 客户端连接 `http://127.0.0.1:8080/mcp/demo/reports`，使用端点凭据设置 Authorization 请求头。也可在 **在线调试** 中验证已发布版本。
+3. 添加字符串参数 `region`，对应 SQL 中的 `?1`。在 **调试** 面板输入 `West`，点击 **运行调试**。应看到两行：Desk lamp（2 单，销售额 80）和 USB hub（1 单，销售额 25）。
+4. 保存工具，创建使用 Bearer Token 的端点 `reports`，仅授权 `top_products` 并签发端点凭据。核对变更后发布。
+5. 在 MCP 客户端连接 `http://127.0.0.1:8080/mcp/retail/reports`，使用端点凭据设置 Authorization 请求头。也可在 **在线调试** 中验证已发布版本。
 
 按 Ctrl/Cmd+S 保存草稿。按 Ctrl/Cmd+Enter 打开调试面板，面板已打开时会执行草稿。调试参数值不会随工具保存。输出字段预览最多采样 50 行，仅反映本次结果的 JSON 类型。
 
@@ -133,8 +128,6 @@ go build -o database-mcp-studio.exe ./cmd/studio
 ## 技术栈
 
 **Go** · **React** · **TypeScript** · **Vite** · **shadcn/ui** · **Monaco Editor** · **SQLite / PostgreSQL**
-
-支持中英文界面，首次打开时自动识别浏览器语言。侧栏可随时切换语言，保留未保存草稿。
 
 ## 参与贡献
 

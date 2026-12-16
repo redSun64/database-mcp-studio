@@ -2,9 +2,9 @@
 
 <h1>Database MCP Studio</h1>
 
-<p><strong>From database queries to MCP servers, in one visual workspace.</strong></p>
+<p><strong>Turn SQL queries into MCP tools your AI agents can call.</strong></p>
 
-<p>Connect data sources, build tools, test queries, and publish MCP endpoints — self-hosted, without hand-writing YAML.</p>
+<p>Test queries with real inputs, inspect results, and choose which tools each endpoint exposes. Self-hosted, no YAML required.</p>
 
 <p>
   <a href="https://github.com/redSun64/database-mcp-studio/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/redSun64/database-mcp-studio?style=flat-square&color=6366f1"></a>
@@ -26,15 +26,13 @@
 
 <img src="docs/images/studio-editor.png" alt="Database MCP Studio — parameterized SQL tool editor and debugging workspace" width="100%">
 
-<sub>Write a query, configure parameters, and inspect real debug results in one workspace.</sub>
+<sub>Run top_products with region set to West to see the five highest-grossing products.</sub>
 
 </div>
 
-## Why Database MCP Studio?
+Database MCP Studio is an open-source workspace built on [MCP Toolbox for Databases](https://github.com/googleapis/mcp-toolbox). For example, a sales assistant can ask for the top products in a region. You define the SQL on the server; the assistant supplies the region without needing permission to run arbitrary SQL.
 
-Database MCP Studio is an open-source, self-hosted management layer for [MCP Toolbox for Databases](https://github.com/googleapis/mcp-toolbox). It turns database-backed tools into a visual development and publishing workflow.
-
-Instead of managing MCP configuration files by hand, use Studio to build purpose-specific tools, test them against your data, and decide exactly which tools each MCP endpoint exposes. Keep drafts separate from published configurations.
+The interface supports English and Simplified Chinese. Studio detects your browser language on first use. Switch languages in the sidebar without losing unsaved drafts.
 
 ## Features
 
@@ -49,24 +47,11 @@ Supported examples include **PostgreSQL, MySQL, SQLite, Redis/Valkey and HTTP**.
 
 ## How it works
 
-```mermaid
-flowchart LR
-    A["Connect a source"] --> B["Build a tool"]
-    B --> C["Debug a draft"]
-    C --> D["Publish an endpoint"]
-    D --> E["MCP client / Agent"]
-    D -.-> F["MCP Apps host"]
-```
+Create a `reports` endpoint and select only `top_products` under **Tools**. Leave the built-in `list_tables` and `execute_sql` tools unchecked. Once published, the endpoint lets a client request a ranking without letting it browse tables or submit its own SQL.
 
-A workspace can expose several MCP endpoints with different tool sets, for example:
+![The reports endpoint grants top_products while list_tables and execute_sql remain unchecked](docs/images/studio-endpoint.png)
 
-```text
-/mcp/ecommerce/sales
-/mcp/ecommerce/finance
-/mcp/research/analysis
-```
-
-The management plane stores configuration and publishes tenant runtimes dynamically; MCP clients call the published endpoints rather than the draft configuration. See the [architecture and development guide](docs/STUDIO_DEVELOPMENT.md) for implementation details.
+Debugging a draft runs the statement against the real database and can modify data. Clients keep using the previous tool definition until you review and publish the changes. See the [architecture guide](docs/STUDIO_DEVELOPMENT.md) for details.
 
 ## Quick Start
 
@@ -98,17 +83,27 @@ Open [localhost:8080](http://127.0.0.1:8080). Check [health](http://127.0.0.1:80
 
 ## Your first MCP tool
 
-1. Create a workspace named `demo` and a SQLite source named `main_db` pointing to a new file, e.g. `./demo.db`.
-2. In **Custom tools**, create a parameterized SQL tool named `preview_category`. Use this query:
+1. Create a workspace with the slug `retail`. Add a SQLite source named `sales_db` pointing to `./sales.db`.
+2. In **Custom tools**, create a parameterized SQL tool named `top_products`. This query includes four sample orders, so you do not need to create any tables.
 
    ```sql
-   SELECT ?1 AS category, ?1 AS repeated
-   WHERE ?1 <> 'test'
+   WITH orders(region, product, total) AS (
+     VALUES ('West', 'Desk lamp', 45),
+            ('West', 'Desk lamp', 35),
+            ('West', 'USB hub', 25),
+            ('East', 'Keyboard', 90)
+   )
+   SELECT product, COUNT(*) AS orders, SUM(total) AS revenue
+   FROM orders
+   WHERE region = ?1
+   GROUP BY product
+   ORDER BY revenue DESC
+   LIMIT 5
    ```
 
-3. Add one string parameter named `category`. Both references bind to the same value. Open **Debug**, enter `Office`, then click **Run test**. Both columns should return `Office`. Opening the panel does not execute anything. Running a draft **does** contact the real source and may change data.
-4. Save the draft, create a Bearer-protected endpoint named `reports`, grant it the tool, and issue an endpoint token. Review the pending changes and publish.
-5. Connect your MCP client to `http://127.0.0.1:8080/mcp/demo/reports` with the endpoint token in its Authorization header. Use **Playground** to test what is actually published.
+3. Add one string parameter named `region` for `?1`. Open **Debug**, enter `West`, and click **Run test**. Expect two rows: Desk lamp (2 orders, 80 in revenue) and USB hub (1 order, 25 in revenue).
+4. Save the tool. Create a Bearer-protected endpoint named `reports`, grant it only `top_products`, and issue an endpoint token. Review the changes and publish.
+5. Connect your MCP client to `http://127.0.0.1:8080/mcp/retail/reports` with the endpoint token in its Authorization header. Use **Playground** to test what is actually published.
 
 <details>
 <summary><strong>Tool editor tips and database-specific behavior</strong></summary>
@@ -148,8 +143,6 @@ Business endpoints serve published tools. A separate, **disabled by default** [m
 ## Technology
 
 **Go** · **React** · **TypeScript** · **Vite** · **shadcn/ui** · **Monaco Editor** · **SQLite / PostgreSQL**
-
-Studio supports English and Simplified Chinese, detects browser language on first use, and retains drafts when switching languages.
 
 ## Contributing
 
