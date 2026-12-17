@@ -74,7 +74,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const errMsg =
       typeof data === "object" && data !== null && "error" in data
         ? String((data as { error: unknown }).error)
-        : `HTTP ${resp.status}`;
+        : typeof data === "string" && data.trim()
+          ? data.trim()
+          : `HTTP ${resp.status}`;
     const err = new Error(errMsg) as Error & { status?: number };
     err.status = resp.status;
     if (resp.status === 401 && path !== "/auth/login" && typeof window !== "undefined") {

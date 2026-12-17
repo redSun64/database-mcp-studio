@@ -4,6 +4,7 @@ import { Database, Pencil, Plus, Power, PowerOff, Search, ArrowRight, Layers } f
 import { toast } from "sonner";
 import { api, type AdminUser } from "@/lib/api";
 import { msg } from "@/lib/i18n";
+import { isValidSlug } from "@/lib/slug";
 import type { Tenant } from "@toolbox-studio/shared";
 import { AccountMenu } from "@/components/AccountMenu";
 import { useConfirm } from "@/components/ConfirmProvider";
@@ -49,12 +50,25 @@ export function WorkspaceSelectPage({
   const [description, setDescription] = useState("");
   const [editName, setEditName] = useState("");
   const [editDescription, setEditDescription] = useState("");
+  const slugValue = slug.trim();
+  const slugError = slugValue && !isValidSlug(slugValue)
+    ? msg("标识仅支持小写字母、数字、下划线和短横线，长度 1-63，且需以字母或数字开头和结尾。")
+    : "";
 
   const workspaces = useQuery({ queryKey: ["workspaces"], queryFn: api.listWorkspaces });
   const invalidate = () => qc.invalidateQueries({ queryKey: ["workspaces"] });
 
   const createMut = useMutation({
-    mutationFn: () => api.createWorkspace({ slug: slug.trim(), name: name.trim() || slug.trim(), description: description.trim() }),
+    mutationFn: () => {
+      const value = slug.trim();
+      if (!isValidSlug(value)) {
+        throw new Error(msg("标识仅支持小写字母、数字、下划线和短横线，长度 1-63，且需以字母或数字开头和结尾。"));
+      }
+      if ((workspaces.data ?? []).some((ws) => ws.slug === value)) {
+        throw new Error(msg("工作空间标识「{0}」已存在，请使用其他标识。", value));
+      }
+      return api.createWorkspace({ slug: value, name: name.trim() || value, description: description.trim() });
+    },
     onSuccess: (created) => {
       setCreateOpen(false);
       setSlug("");
@@ -267,8 +281,13 @@ export function WorkspaceSelectPage({
                 onChange={(e) => setSlug(e.target.value)}
                 placeholder="acme"
                 className="font-mono"
+                aria-invalid={!!slugError || undefined}
               />
-              <p className="text-2xs text-muted-foreground">{msg("用于 MCP 访问路径，例如 /mcp/slug/endpoint；仅支持小写字母、数字、下划线或短横线。")}</p>
+              {slugError ? (
+                <p role="alert" className="text-2xs text-destructive">{slugError}</p>
+              ) : (
+                <p className="text-2xs text-muted-foreground">{msg("用于 MCP 访问路径，例如 /mcp/slug/endpoint；仅支持小写字母、数字、下划线或短横线。")}</p>
+              )}
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="workspace-name">{msg("显示名称")}</Label>

@@ -1,6 +1,7 @@
 import { msg, locale } from "@/lib/i18n";
 import { englishSchemas } from "@/lib/schema-labels";
 import { useDraft } from "@/hooks/use-draft";
+import { isValidSlug } from "@/lib/slug";
 import { names, prebuiltBindings, urlFor } from "@/lib/workspace";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -89,12 +90,24 @@ export function EndpointsPage({
   });
 
   const [version, setVersion] = useState(item?.updatedAt ?? "new");
+  const slugValue = slug.trim();
+  const slugError = !activeSlug && slugValue && !isValidSlug(slugValue)
+    ? msg("标识仅支持小写字母、数字、下划线和短横线，长度 1-63，且需以字母或数字开头和结尾。")
+    : "";
   const saveMut = useMutation({
     onMutate: draft.snapshot,
     mutationFn: () => {
-      if (!activeSlug && endpoints.data?.some(e => e.slug === slug.trim())) throw new Error(msg("端点标识已存在，请使用其他标识"));
+      const value = slug.trim();
+      if (!activeSlug) {
+        if (!isValidSlug(value)) {
+          throw new Error(msg("标识仅支持小写字母、数字、下划线和短横线，长度 1-63，且需以字母或数字开头和结尾。"));
+        }
+        if (endpoints.data?.some(e => e.slug === value)) {
+          throw new Error(msg("端点标识「{0}」已存在，请使用其他标识。", value));
+        }
+      }
       return api.upsertEndpoint(tenant, version, {
-        slug,
+        slug: value,
         name,
         description,
         toolNames: selectedTools,
@@ -131,6 +144,7 @@ export function EndpointsPage({
       qc.invalidateQueries({ queryKey: ["tokens", tenant, activeSlug] });
       toast.success(msg("凭据已吊销"));
     },
+    onError: (err: Error) => toast.error(msg("操作失败：{0}", err.message)),
   });
 
   const toggleItem = (list: string[], setList: (v: string[]) => void, target: string) => {
@@ -327,7 +341,9 @@ export function EndpointsPage({
                       }}
                       required
                       className="font-mono"
+                      aria-invalid={!!slugError || undefined}
                     />
+                    {slugError && <p role="alert" className="text-2xs text-destructive">{slugError}</p>}
                   </div>
                   <div className="space-y-1.5">
                     <Label>{msg("访问鉴权方式")}</Label>

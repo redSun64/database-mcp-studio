@@ -213,6 +213,7 @@ export function FilesPage({ tenant, item, done, dark }: FilesPageProps) {
       toast.success(msg("草稿已保存，尚未发布"));
       done();
     },
+    onError: (err: Error) => toast.error(msg("保存失败：{0}", err.message)),
   });
 
   const bindingSnippet = `ui:\n  resource: ${name.trim() || "<resource_name>"}`;

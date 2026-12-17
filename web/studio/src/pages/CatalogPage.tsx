@@ -82,6 +82,7 @@ export function CatalogPage({
       await qc.invalidateQueries({ queryKey: [kind === "connections" ? "sources" : kind, tenant] });
       toast.success(msg("已从工作区移除"));
     },
+    onError: (err: Error) => toast.error(msg("删除失败：{0}", err.message)),
   });
   const testSourceConn = async (sourceName: string) => {
     setPingState(prev => ({ ...prev, [sourceName]: { ok: true, testing: true } }));

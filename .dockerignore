@@ -4,6 +4,12 @@
 .npmrc
 .cache/
 
+# Local build outputs and dependencies
+web/node_modules/
+web/*/node_modules/
+web/studio/dist/
+toolbox-studio.db*
+
 # Git metadata
 .git/
 .gitignore

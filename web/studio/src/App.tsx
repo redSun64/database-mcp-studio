@@ -72,6 +72,7 @@ import { AccountMenu } from "@/components/AccountMenu";
 import { LoginPage } from "@/pages/LoginPage";
 import { WorkspaceSelectPage } from "@/pages/WorkspaceSelectPage";
 import { api } from "@/lib/api";
+import { isValidSlug } from "@/lib/slug";
 import { keyOf, kinds, meta, useWorkspace } from "@/lib/workspace";
 
 const OverviewPage = lazy(() => import("@/pages/OverviewPage").then((m) => ({ default: m.OverviewPage })));
@@ -301,6 +302,10 @@ function StudioShell() {
   const [createOpen, setCreateOpen] = useState(false);
   const [newSlug, setNewSlug] = useState("");
   const [newName, setNewName] = useState("");
+  const newSlugValue = newSlug.trim();
+  const newSlugError = newSlugValue && !isValidSlug(newSlugValue)
+    ? msg("标识仅支持小写字母、数字、下划线和短横线，长度 1-63，且需以字母或数字开头和结尾。")
+    : "";
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
@@ -378,7 +383,16 @@ function StudioShell() {
   };
 
   const createTenantMut = useMutation({
-    mutationFn: () => api.createWorkspace({ slug: newSlug.trim(), name: newName.trim() || newSlug.trim() }),
+    mutationFn: () => {
+      const slugValue = newSlug.trim();
+      if (!isValidSlug(slugValue)) {
+        throw new Error(msg("标识仅支持小写字母、数字、下划线和短横线，长度 1-63，且需以字母或数字开头和结尾。"));
+      }
+      if ((tenants.data ?? []).some((t) => t.slug === slugValue)) {
+        throw new Error(msg("工作空间标识「{0}」已存在，请使用其他标识。", slugValue));
+      }
+      return api.createWorkspace({ slug: slugValue, name: newName.trim() || slugValue });
+    },
     onSuccess: (created) => {
       setNewSlug("");
       setNewName("");
@@ -753,7 +767,13 @@ function StudioShell() {
                         onChange={(e) => setNewSlug(e.target.value)}
                         placeholder={msg("例如：ecommerce")}
                         className="font-mono"
+                        aria-invalid={!!newSlugError || undefined}
                       />
+                      {newSlugError ? (
+                        <p role="alert" className="text-2xs text-destructive">{newSlugError}</p>
+                      ) : (
+                        <p className="text-2xs text-muted-foreground">{msg("用于 MCP 访问路径，例如 /mcp/slug/endpoint；仅支持小写字母、数字、下划线或短横线。")}</p>
+                      )}
                     </div>
                     <div className="space-y-1.5">
                       <Label htmlFor="init-name">{msg("显示名称")}</Label>
@@ -1051,7 +1071,9 @@ function StudioShell() {
                 onChange={(e) => setNewSlug(e.target.value)}
                 placeholder="acme"
                 className="font-mono"
+                aria-invalid={!!newSlugError || undefined}
               />
+              {newSlugError && <p role="alert" className="text-2xs text-destructive">{newSlugError}</p>}
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="modal-name">{msg("显示名称")}</Label>
@@ -1078,16 +1100,28 @@ function StudioShell() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-
-      <Toaster
-        theme={dark ? "dark" : "light"}
-        richColors
-        position="bottom-center"
-        visibleToasts={3}
-        duration={4000}
-        closeButton
-      />
     </SidebarProvider>
+  );
+}
+
+function StudioToaster() {
+  const [dark, setDark] = useState(() => document.documentElement.classList.contains("dark"));
+  useEffect(() => {
+    const sync = () => setDark(document.documentElement.classList.contains("dark"));
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+    sync();
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <Toaster
+      theme={dark ? "dark" : "light"}
+      richColors
+      position="bottom-center"
+      visibleToasts={3}
+      duration={4000}
+      closeButton
+    />
   );
 }
 
@@ -1096,6 +1130,7 @@ export function App() {
     <QueryClientProvider client={queryClient}>
       <ConfirmProvider>
         <StudioShell />
+        <StudioToaster />
       </ConfirmProvider>
     </QueryClientProvider>
   );

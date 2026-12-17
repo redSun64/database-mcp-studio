@@ -2,10 +2,10 @@
 FROM node:24-slim AS frontend
 WORKDIR /app/web
 RUN corepack enable && corepack prepare pnpm@11.20.0 --activate
-COPY web/pnpm-workspace.yaml web/package.json ./
+COPY web/pnpm-workspace.yaml web/package.json web/pnpm-lock.yaml ./
 COPY web/packages/shared/package.json ./packages/shared/
 COPY web/studio/package.json ./studio/
-RUN pnpm install
+RUN pnpm install --frozen-lockfile
 COPY web/ ./
 RUN pnpm build
 

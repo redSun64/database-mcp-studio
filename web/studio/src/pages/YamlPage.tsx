@@ -88,6 +88,7 @@ function DraftEditor({
       }
       return result;
     },
+    onError: (err: Error) => toast.error(msg("操作失败：{0}", err.message)),
   });
   const busy = review.isPending;
   const attach = async (items: File[]) => {
