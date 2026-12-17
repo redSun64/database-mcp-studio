@@ -4,8 +4,9 @@ import { DirtyContext } from "@/hooks/use-draft";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  AppWindow,
-  Boxes,
+  AlertTriangle,
+  Files,
+  BookOpen,
   ArrowLeft,
   Check,
   Search,
@@ -13,25 +14,21 @@ import {
   Database,
   Languages,
   Layers,
+  FileCode2,
   LayoutDashboard,
   Moon,
   Plus,
   Rocket,
   ScrollText,
   Settings,
-  Share2,
+  Waypoints,
   Sun,
   Terminal,
   Wrench,
 } from "lucide-react";
 import { toast } from "sonner";
-import {
-  Breadcrumb,
-  BreadcrumbItem,
-  BreadcrumbList,
-  BreadcrumbPage,
-  BreadcrumbSeparator,
-} from "@/components/ui/breadcrumb";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -74,50 +71,153 @@ import { Toaster } from "@/components/ui/sonner";
 import { api, setAdminToken } from "@/lib/api";
 import { keyOf, kinds, meta, useWorkspace } from "@/lib/workspace";
 
-
-
-const CatalogPage = lazy(() => import("@/pages/CatalogPage").then(m => ({ default: m.CatalogPage })));
-const OverviewPage = lazy(() => import("@/pages/OverviewPage").then(m => ({ default: m.OverviewPage })));
-const Changes = lazy(() => import("@/pages/OverviewPage").then(m => ({ default: m.Changes })));
-const AppsPage = lazy(() => import("@/pages/AppsPage").then(m => ({ default: m.AppsPage })));
-const ConnectionsPage = lazy(() => import("@/pages/ConnectionsPage").then(m => ({ default: m.ConnectionsPage })));
-const DeploymentsPage = lazy(() => import("@/pages/DeploymentsPage").then(m => ({ default: m.DeploymentsPage })));
-const EndpointsPage = lazy(() => import("@/pages/EndpointsPage").then(m => ({ default: m.EndpointsPage })));
-const LogsPage = lazy(() => import("@/pages/LogsPage").then(m => ({ default: m.LogsPage })));
-const PlaygroundPage = lazy(() => import("@/pages/PlaygroundPage").then(m => ({ default: m.PlaygroundPage })));
-const SettingsPage = lazy(() => import("@/pages/SettingsPage").then(m => ({ default: m.SettingsPage })));
-const ToolsPage = lazy(() => import("@/pages/ToolsPage").then(m => ({ default: m.ToolsPage })));
+const OverviewPage = lazy(() => import("@/pages/OverviewPage").then((m) => ({ default: m.OverviewPage })));
+const CatalogPage = lazy(() => import("@/pages/CatalogPage").then((m) => ({ default: m.CatalogPage })));
+const YamlPage = lazy(() => import("@/pages/YamlPage"));
+const Changes = lazy(() => import("@/components/Changes").then((m) => ({ default: m.Changes })));
+const FilesPage = lazy(() => import("@/pages/FilesPage").then((m) => ({ default: m.FilesPage })));
+const ConnectionsPage = lazy(() =>
+  import("@/pages/ConnectionsPage").then((m) => ({ default: m.ConnectionsPage })),
+);
+const DeploymentsPage = lazy(() =>
+  import("@/pages/DeploymentsPage").then((m) => ({ default: m.DeploymentsPage })),
+);
+const EndpointsPage = lazy(() => import("@/pages/EndpointsPage").then((m) => ({ default: m.EndpointsPage })));
+const LogsPage = lazy(() => import("@/pages/LogsPage").then((m) => ({ default: m.LogsPage })));
+const PlaygroundPage = lazy(() => import("@/pages/PlaygroundPage").then((m) => ({ default: m.PlaygroundPage })));
+const ManagementMcpPage = lazy(() =>
+  import("@/pages/ManagementMcpPage").then((m) => ({ default: m.ManagementMcpPage })),
+);
+const SettingsPage = lazy(() => import("@/pages/SettingsPage").then((m) => ({ default: m.SettingsPage })));
+const ToolsPage = lazy(() => import("@/pages/ToolsPage").then((m) => ({ default: m.ToolsPage })));
 
 const queryClient = new QueryClient();
 
 const PRIMARY_NAV = [
-  { id: "overview", get label() { return msg("工作台"); }, icon: LayoutDashboard },
-  { id: "connections", get label() { return msg("数据源"); }, icon: Database },
-  { id: "tools", get label() { return msg("自定义工具"); }, icon: Wrench },
-  { id: "apps", label: "MCP Apps", icon: AppWindow },
-  { id: "endpoints", get label() { return msg("MCP 端点"); }, icon: Share2 },
-  { id: "playground", get label() { return msg("在线调试"); }, icon: Terminal },
-  { id: "deployments", get label() { return msg("发布版本"); }, icon: Rocket },
+  {
+    id: "overview",
+    get label() {
+      return msg("总览仪表盘");
+    },
+    icon: LayoutDashboard,
+  },
+  {
+    id: "connections",
+    get label() {
+      return msg("数据源");
+    },
+    icon: Database,
+  },
+  {
+    id: "tools",
+    get label() {
+      return msg("工具");
+    },
+    icon: Wrench,
+  },
+  {
+    id: "apps",
+    get label() {
+      return msg("MCP-App 资源");
+    },
+    icon: Files,
+  },
+  {
+    id: "endpoints",
+    get label() {
+      return msg("MCP 端点");
+    },
+    icon: Waypoints,
+  },
+  {
+    id: "yaml",
+    get label() {
+      return msg("YAML 配置");
+    },
+    icon: FileCode2,
+  },
+] as const;
+
+const OPERATIONS_NAV = [
+  {
+    id: "deployments",
+    get label() {
+      return msg("发布记录");
+    },
+    icon: Rocket,
+  },
+  {
+    id: "logs",
+    get label() {
+      return msg("调用日志");
+    },
+    icon: ScrollText,
+  },
 ] as const;
 
 const SYSTEM_NAV = [
-  { id: "logs", get label() { return msg("日志"); }, icon: ScrollText },
-  { id: "settings", get label() { return msg("设置"); }, icon: Settings },
+  {
+    id: "api-docs",
+    get label() {
+      return msg("API 使用文档");
+    },
+    icon: BookOpen,
+  },
+  {
+    id: "settings",
+    get label() {
+      return msg("设置");
+    },
+    icon: Settings,
+  },
 ] as const;
 
-const ALL_NAV = [...PRIMARY_NAV, ...SYSTEM_NAV];
+const ALL_NAV = [
+  ...PRIMARY_NAV,
+  ...OPERATIONS_NAV,
+  ...SYSTEM_NAV,
+  {
+    id: "playground",
+    get label() {
+      return msg("端点调试");
+    },
+    icon: Terminal,
+  },
+] as const;
 
-function NavButton({ item, active, go }: {
-  item: typeof ALL_NAV[number]; active: boolean; go: () => void;
+function NavButton({
+  item,
+  active,
+  badge,
+  dot,
+  go,
+}: {
+  item: (typeof ALL_NAV)[number];
+  active: boolean;
+  badge?: number;
+  dot?: boolean;
+  go: () => void;
 }) {
   const { setOpenMobile } = useSidebar();
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton isActive={active} tooltip={item.label} onClick={() => {
-        setOpenMobile(false);
-        go();
-      }}>
-        <item.icon /><span>{item.label}</span>
+      <SidebarMenuButton
+        aria-current={active ? "page" : undefined}
+        isActive={active}
+        tooltip={item.label}
+        onClick={() => {
+          setOpenMobile(false);
+          go();
+        }}
+      >
+        <item.icon />
+        <span className="truncate">{item.label}</span>
+        {dot && <span className="ml-auto size-2 shrink-0 rounded-full bg-amber-500 group-data-[collapsible=icon]:hidden" />}
+        {badge !== undefined && (
+          <Badge variant="secondary" className="ml-auto h-4 px-1.5 text-3xs font-medium tabular-nums group-data-[collapsible=icon]:hidden">
+            {badge}
+          </Badge>
+        )}
       </SidebarMenuButton>
     </SidebarMenuItem>
   );
@@ -125,7 +225,8 @@ function NavButton({ item, active, go }: {
 
 function readTab() {
   const hash = location.hash.slice(1);
-  return ALL_NAV.some(item => item.id === hash.split("/")[0]) ? hash : "overview";
+  if (hash === "coding-agent") return "api-docs";
+  return ALL_NAV.some((item) => item.id === hash.split("/")[0]) ? hash : "overview";
 }
 
 function StudioShell() {
@@ -134,17 +235,22 @@ function StudioShell() {
   const qc = useQueryClient();
   const dirty = useRef(false);
   const ask = useConfirm();
-  const confirmDiscard = () => ask({ title: msg("放弃未保存的修改？"), description: msg("离开后，本次修改将丢失。取消可返回编辑器继续保存。"), action: msg("放弃修改") });
+  const confirmDiscard = () =>
+    ask({
+      title: msg("放弃未保存的修改？"),
+      description: msg("离开后，本次修改将丢失。取消可返回编辑器继续保存。"),
+      action: msg("放弃修改"),
+    });
   const [route, updateTab] = useState(readTab);
-  const [tab, resourceId, toolId] = route.split("/");
-  const kind = kinds.find(k => k === tab);
+  const [tab, resourceId] = route.split("/");
+  const kind = kinds.find((k) => k === tab);
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [message, setMessage] = useState("");
   async function setTab(page: string, id?: string) {
     const next = id ? page + "/" + id : page;
-    if (next !== route && dirty.current && !await confirmDiscard()) return;
+    if (next !== route && dirty.current && !(await confirmDiscard())) return;
     if (next !== "tools/new") setToolDraftSQL(null);
     setSearchOpen(false);
     setSearch("");
@@ -156,13 +262,17 @@ function StudioShell() {
       const next = readTab();
       if (next !== route && dirty.current) {
         history.pushState(null, "", "#" + route);
-        if (!await confirmDiscard()) return;
+        if (!(await confirmDiscard())) return;
         history.replaceState(null, "", "#" + next);
       }
       updateTab(next);
     };
     const jump = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !document.querySelector('[role="dialog"],[role="alertdialog"]')) {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.key.toLowerCase() === "k" &&
+        !document.querySelector('[role="dialog"],[role="alertdialog"]')
+      ) {
         e.preventDefault();
         setSearchOpen(true);
       }
@@ -174,8 +284,11 @@ function StudioShell() {
       window.removeEventListener("keydown", jump);
     };
   }, [route]);
-  useEffect(() => { window.scrollTo(0, 0); }, [route]);
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [route]);
   const [toolDraftSQL, setToolDraftSQL] = useState<{ sourceName: string; sql: string } | null>(null);
+  const [toolsSourceFilter, setToolsSourceFilter] = useState<string>("");
   const [tenantSlug, setTenantSlug] = useState<string>(() => localStorage.getItem("studio_tenant") ?? "");
   const [dark, setDark] = useState<boolean>(() => localStorage.getItem("studio_theme") === "dark");
   const [createOpen, setCreateOpen] = useState(false);
@@ -193,16 +306,35 @@ function StudioShell() {
     retry: false,
   });
 
-  const space = useWorkspace(tenantSlug, !!tenants.data?.some(t => t.slug === tenantSlug));
+  const space = useWorkspace(tenantSlug, !!tenants.data?.some((t) => t.slug === tenantSlug));
   const matches = [
-    ...ALL_NAV.map(item => ({ ...item, resource: "", hint: item.id })),
-    ...kinds.flatMap(kind => space.config[kind].map(item => ({
-      id: kind, label: keyOf(item), resource: item.id, hint: meta[kind].name + " " + item.name, icon: meta[kind].icon,
-    }))),
-  ].filter(item => (item.label + " " + item.hint).toLowerCase().includes(search.trim().toLowerCase()));
-  const selected = kind && space.config[kind].find(item => item.id === resourceId);
+    ...ALL_NAV.map((item) => ({ ...item, resource: "", hint: item.id })),
+    ...kinds.flatMap((kind) =>
+      space.config[kind].map((item) => ({
+        id: kind,
+        label: keyOf(item),
+        resource: item.id,
+        hint: meta[kind].name + " " + item.name,
+        icon: meta[kind].icon,
+      })),
+    ),
+  ].filter((item) => (item.label + " " + item.hint).toLowerCase().includes(search.trim().toLowerCase()));
+  const selected = kind && space.config[kind].find((item) => item.id === resourceId);
   const showEditor = kind && resourceId && (selected || (resourceId === "new" && !space.loading));
-  const review = () => { setConfirmOpen(true); space.refresh(); };
+  const incompleteApps = space.config.apps.filter((a) => a.enabled && a.type === "html" && !a.content?.trim());
+  const incompleteSources = space.config.connections.filter((s) => s.enabled && s.needsConfiguration);
+  const [reviewRevision, setReviewRevision] = useState("");
+  const review = async () => {
+    setReviewRevision("");
+    setConfirmOpen(true);
+    try {
+      const current = await api.draft(tenantSlug);
+      await space.refresh();
+      setReviewRevision(current.revision);
+    } catch (error) {
+      toast.error((error as Error).message);
+    }
+  };
 
   useEffect(() => {
     if (tenants.data?.length === 0 && tenantSlug) setTenantSlug("");
@@ -227,13 +359,13 @@ function StudioShell() {
       switchTenant(created.slug);
       setTab("overview");
       qc.invalidateQueries({ queryKey: ["tenants"] });
-      toast.success(msg("已创建租户「{0}」", created.name));
+      toast.success(msg("已创建工作区「{0}」", created.name));
     },
-    onError: (err: Error) => toast.error(msg("创建租户失败：{0}", err.message)),
+    onError: (err: Error) => toast.error(msg("创建工作区失败：{0}", err.message)),
   });
 
   const publishMut = useMutation({
-    mutationFn: (slug: string) => api.publish(slug, message.trim()),
+    mutationFn: (slug: string) => api.publish(slug, reviewRevision, message.trim()),
     onSuccess: (dep, slug) => {
       setConfirmOpen(false);
       setMessage("");
@@ -258,78 +390,125 @@ function StudioShell() {
   };
 
   const activeTenant = tenants.data?.find((t) => t.slug === tenantSlug);
-  const currentNav = ALL_NAV.find((n) => n.id === tab);
+  const parentKind = tab === "playground" ? "endpoints" : resourceId ? kind : undefined;
   const latestPublished = space.live;
+  const activeEndpoint = tab === "endpoints" ? space.config.endpoints.find((e) => e.id === resourceId) : undefined;
 
   return (
     <SidebarProvider>
       <Sidebar collapsible="icon">
         <SidebarHeader>
-          <div className="brand"><Boxes size={23} /><span>Database <small>MCP Studio</small></span></div>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="outline" size="sm" className="workspace-switch" title={activeTenant?.name} aria-label={msg("切换命名空间")}>
-                  <Layers className="size-3.5 shrink-0 text-primary" />
-                  <span className="truncate font-medium">
-                    {activeTenant?.name ?? msg("选择命名空间")}
-                  </span>
-                  <ChevronsUpDown className="ml-auto size-3.5 shrink-0 opacity-60" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent className="min-w-60 max-w-[calc(100vw-2rem)] rounded-lg" align="start" sideOffset={6}>
-                <DropdownMenuLabel className="text-xs text-muted-foreground">
-                  {msg("命名空间（租户工作区）")}
-                </DropdownMenuLabel>
-                {(tenants.data ?? []).map((t) => (
-                  <DropdownMenuItem
-                    key={t.id}
-                    onClick={async () => { if (t.slug !== tenantSlug && (!dirty.current || await confirmDiscard())) switchTenant(t.slug); }}
-                    className="justify-between gap-3"
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <Check className={`size-3.5 shrink-0 ${t.slug === tenantSlug ? "text-primary opacity-100" : "opacity-0"}`} />
-                      <span className="truncate">{t.name}</span>
-                    </div>
-                    <span className="shrink-0 font-mono text-xs text-muted-foreground">@{t.slug}</span>
-                  </DropdownMenuItem>
-                ))}
-                {(tenants.data?.length ?? 0) > 0 && <DropdownMenuSeparator />}
-                <DropdownMenuItem onClick={() => setCreateOpen(true)}>
-                  <Plus className="size-4" />
-                  <span>{msg("新建命名空间")}</span>
+          <div className="brand">
+            <img
+              src={new URL("./studio-icon.svg?no-inline", import.meta.url).href}
+              alt=""
+              width="31"
+              height="31"
+            />
+            <span>
+              Database <small>MCP Studio</small>
+            </span>
+          </div>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="outline"
+                size="sm"
+                className="workspace-switch"
+                title={activeTenant?.name}
+                aria-label={msg("切换工作区")}
+              >
+                <Layers className="size-3.5 shrink-0 text-primary" />
+                <span className="truncate font-medium">{activeTenant?.name ?? msg("选择工作区")}</span>
+                <ChevronsUpDown className="ml-auto size-3.5 shrink-0 opacity-60" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              className="min-w-60 max-w-[calc(100vw-2rem)] rounded-lg"
+              align="start"
+              sideOffset={6}
+            >
+              <DropdownMenuLabel className="text-xs text-muted-foreground">{msg("工作区")}</DropdownMenuLabel>
+              {(tenants.data ?? []).map((t) => (
+                <DropdownMenuItem
+                  key={t.id}
+                  onClick={async () => {
+                    if (t.slug !== tenantSlug && (!dirty.current || (await confirmDiscard())))
+                      switchTenant(t.slug);
+                  }}
+                  className="justify-between gap-3"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Check
+                      className={`size-3.5 shrink-0 ${t.slug === tenantSlug ? "text-primary opacity-100" : "opacity-0"}`}
+                    />
+                    <span className="truncate">{t.name}</span>
+                  </div>
+                  <span className="shrink-0 font-mono text-xs text-muted-foreground">@{t.slug}</span>
                 </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+              ))}
+              {(tenants.data?.length ?? 0) > 0 && <DropdownMenuSeparator />}
+              <DropdownMenuItem onClick={() => setCreateOpen(true)}>
+                <Plus className="size-4" />
+                <span>{msg("新建工作区")}</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </SidebarHeader>
 
         <SidebarContent>
           {[
-            { label: msg("工作空间"), items: PRIMARY_NAV.slice(0, 4) },
-            { label: msg("服务与发布"), items: PRIMARY_NAV.slice(4) },
+            { label: msg("工作区"), items: PRIMARY_NAV },
+            { label: msg("运维"), items: OPERATIONS_NAV },
             { label: msg("管理"), items: SYSTEM_NAV },
-          ].map(group => (
+          ].map((group) => (
             <SidebarGroup key={group.label}>
               <SidebarGroupLabel>{group.label}</SidebarGroupLabel>
               <SidebarGroupContent>
                 <SidebarMenu>
-                  {group.items.map(item => (
-                    <NavButton key={item.id} item={item} active={tab === item.id} go={() => setTab(item.id)} />
-                  ))}
+                  {group.items.map((item) => {
+                    const count =
+                      item.id === "connections"
+                        ? space.config.connections.length
+                        : item.id === "tools"
+                          ? space.config.tools.length
+                          : item.id === "apps"
+                            ? space.config.apps.length
+                            : item.id === "endpoints"
+                              ? space.config.endpoints.length
+                              : undefined;
+                    const hasPendingDot =
+                      (item.id === "yaml" || item.id === "deployments") &&
+                      (space.diff?.changes.length ?? 0) > 0;
+                    return (
+                      <NavButton
+                        key={item.id}
+                        item={item}
+                        active={(parentKind ?? tab) === item.id}
+                        badge={activeTenant ? count : undefined}
+                        dot={activeTenant ? hasPendingDot : false}
+                        go={() => setTab(item.id)}
+                      />
+                    );
+                  })}
                 </SidebarMenu>
               </SidebarGroupContent>
             </SidebarGroup>
           ))}
-
         </SidebarContent>
 
         <SidebarFooter>
           <SidebarMenu>
             <SidebarMenuItem>
-              <SidebarMenuButton tooltip={languageLabel} aria-label={languageLabel} onClick={() => {
-                const next = language === "en" ? "zh-CN" : "en";
-                setLocale(next);
-                updateLanguage(next);
-              }}>
+              <SidebarMenuButton
+                tooltip={languageLabel}
+                aria-label={languageLabel}
+                onClick={() => {
+                  const next = language === "en" ? "zh-CN" : "en";
+                  setLocale(next);
+                  updateLanguage(next);
+                }}
+              >
                 <Languages />
                 <span lang={language === "en" ? "zh-CN" : "en"}>{languageLabel}</span>
               </SidebarMenuButton>
@@ -350,184 +529,389 @@ function StudioShell() {
 
       <SidebarInset className="min-w-0">
         <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b px-4">
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2">
             <SidebarTrigger className="-ml-1" />
-            <Separator orientation="vertical" className="mr-2 data-[orientation=vertical]:h-4" />
-            <Breadcrumb>
-              <BreadcrumbList>
-                <BreadcrumbItem>
-                  <Button variant="surface" size="fit" className="flex items-center gap-2 text-foreground" onClick={() => setTab(tab)}>
-                    {resourceId && <ArrowLeft size={15} />}<span className="truncate">{currentNav?.label}</span>
-                  </Button>
-                </BreadcrumbItem>
-                {kind && resourceId && <>
-                  <BreadcrumbSeparator className="hidden lg:block" />
-                  <BreadcrumbItem className="hidden lg:block">
-                    <BreadcrumbPage className="block max-w-32 truncate xl:max-w-48">{selected ? keyOf(selected) : meta[kind].create}</BreadcrumbPage>
-                  </BreadcrumbItem>
-                </>}
-              </BreadcrumbList>
-            </Breadcrumb>
-          </div>
-
-          <div className="flex items-center gap-2">
+            <Separator orientation="vertical" className="mr-1 data-[orientation=vertical]:h-4" />
+            {parentKind ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="min-w-0"
+                onClick={() => setTab(parentKind)}
+                aria-label={msg("返回{0}", meta[parentKind].name)}
+              >
+                <ArrowLeft />
+                <span className="truncate">{meta[parentKind].name}</span>
+              </Button>
+            ) : (
+              <span className="truncate text-sm font-semibold text-foreground">
+                {ALL_NAV.find((n) => n.id === tab)?.label ?? "Toolbox Studio"}
+              </span>
+            )}
             {activeTenant && (
-              <>
-                <Button variant="ghost" size="sm" aria-label={msg("快速跳转")} onClick={() => setSearchOpen(true)}>
-                  <Search /><span className="hidden xl:inline">{msg("快速跳转")}</span><kbd className="hidden xl:inline">Ctrl K</kbd>
-                </Button>
-                <Button variant="surface" size="fit" className="release-status hidden lg:block" onClick={() => setTab("deployments")}>
-                  {space.error ? msg("同步失败") : space.loading ? msg("加载中") : latestPublished ? (
-                    <span className="state">{msg("已上线 v")}{latestPublished.version}</span>
-                  ) : (
-                    <span className="state inactive">{msg("尚未发布")}</span>
-                  )}
-                </Button>
+              <Button variant="ghost" size="sm" aria-label={msg("快速跳转")} onClick={() => setSearchOpen(true)}>
+                <Search />
+                <span className="hidden xl:inline">{msg("快速跳转")}</span>
+                <kbd className="hidden xl:inline">Ctrl K</kbd>
+              </Button>
+            )}
+          </div>
+          {activeTenant && tab !== "deployments" && (
+            <div className="flex shrink-0 items-center gap-2">
+              <Button
+                variant="surface"
+                size="fit"
+                className="release-status hidden sm:block"
+                onClick={() => setTab("deployments")}
+              >
+                {space.error ? (
+                  msg("同步失败")
+                ) : space.loading ? (
+                  msg("加载中")
+                ) : latestPublished ? (
+                  <span className="state">
+                    {msg("已上线 v")}
+                    {latestPublished.version}
+                  </span>
+                ) : (
+                  <span className="state inactive">{msg("尚未发布")}</span>
+                )}
+              </Button>
+              {tab !== "playground" && !(tab === "endpoints" && showEditor) && !!space.diff?.changes.length && (
                 <Button
-                  size="sm" variant={space.diff?.changes.length ? "default" : "outline"}
+                  size="sm"
+                  variant={showEditor ? "outline" : "default"}
                   onClick={review}
                   disabled={publishMut.isPending}
                 >
                   <Rocket className="size-3.5" />
-                  {publishMut.isPending ? msg("发布中...") : msg("发布命名空间")}{space.diff?.changes.length ? " · " + space.diff.changes.length : ""}
+                  {publishMut.isPending ? msg("发布中...") : msg("发布上线")} · {space.diff.changes.length}
                 </Button>
-
-              </>
-            )}
-
-          </div>
+              )}
+            </div>
+          )}
         </header>
 
         <DirtyContext.Provider value={dirty}>
-        <div className="workspace" key={tenantSlug}>
-          {tenants.isPending ? <p role="status">{msg("正在载入工作空间…")}</p> : tenants.isError ? (
-            <form className="mx-auto mt-16 max-w-md space-y-4" onSubmit={e => {
-              e.preventDefault();
-              const value = String(new FormData(e.currentTarget).get("token") ?? "").trim();
-              if (value) { setAdminToken(value); qc.clear(); }
-              tenants.refetch();
-            }}>
-              <h1>{msg("无法加载工作空间")}</h1>
-              <p role="alert">{tenants.error.message}</p>
-              <Input name="token" type="password" aria-label={msg("管理凭据")} placeholder={msg("如需鉴权，输入管理 Token 并保存到此浏览器")} />
-              <Button disabled={tenants.isFetching}>{msg("重新连接")}</Button>
-            </form>
-          ) : !activeTenant ? (
-            <div className="mx-auto mt-12 max-w-md">
-              <Card>
-                <CardHeader>
-                  <CardTitle>{msg("创建你的第一个租户空间")}</CardTitle>
-                  <CardDescription>
-                    {msg("每个租户拥有独立的数据源连接池、自定义工具集、MCP Apps 与多端点访问凭据。")}
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="init-slug">{msg("租户标识（Slug）")}</Label>
-                    <Input
-                      id="init-slug"
-                      value={newSlug}
-                      onChange={(e) => setNewSlug(e.target.value)}
-                      placeholder={msg("例如：ecommerce")}
-                      className="font-mono"
-                    />
+          <div className="workspace" key={tenantSlug}>
+            {tenants.isPending ? (
+              <p role="status">{msg("正在载入工作区…")}</p>
+            ) : tenants.isError ? (
+              <form
+                className="mx-auto mt-16 max-w-md space-y-4"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const value = String(new FormData(e.currentTarget).get("token") ?? "").trim();
+                  if (value) {
+                    setAdminToken(value);
+                    qc.clear();
+                  }
+                  tenants.refetch();
+                }}
+              >
+                <h1>{msg("无法加载工作区")}</h1>
+                <p role="alert">{tenants.error.message}</p>
+                <Input
+                  name="token"
+                  type="password"
+                  aria-label={msg("管理凭据")}
+                  placeholder={msg("如需鉴权，输入管理 Token 并保存到此浏览器")}
+                />
+                <Button disabled={tenants.isFetching}>{msg("重新连接")}</Button>
+              </form>
+            ) : !activeTenant ? (
+              <div className="mx-auto mt-12 max-w-md">
+                <Card>
+                  <CardHeader>
+                    <CardTitle>{msg("创建你的第一个工作区")}</CardTitle>
+                    <CardDescription>
+                      {msg("每个工作区拥有独立的数据源连接池、自定义工具集、MCP Apps 与多端点访问凭据。")}
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="init-slug">{msg("工作区标识（Slug）")}</Label>
+                      <Input
+                        id="init-slug"
+                        value={newSlug}
+                        onChange={(e) => setNewSlug(e.target.value)}
+                        placeholder={msg("例如：ecommerce")}
+                        className="font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="init-name">{msg("显示名称")}</Label>
+                      <Input
+                        id="init-name"
+                        value={newName}
+                        onChange={(e) => setNewName(e.target.value)}
+                        placeholder={msg("例如：电商业务工作区")}
+                      />
+                    </div>
+                    <Button
+                      className="w-full"
+                      onClick={() => createTenantMut.mutate()}
+                      disabled={!newSlug.trim() || createTenantMut.isPending}
+                    >
+                      {createTenantMut.isPending ? msg("创建中...") : msg("创建并进入工作区")}
+                    </Button>
+                  </CardContent>
+                </Card>
+              </div>
+            ) : (
+              <Suspense key={tab === "tools" && resourceId ? `${tenantSlug}-tools-editor` : route} fallback={<p role="status">{msg("正在载入页面…")}</p>}>
+                {tab === "overview" ? (
+                  space.error ? (
+                    <div className="empty" role="status">
+                      {msg("读取资源失败：")}{space.error.message}
+                      <Button onClick={space.refresh}>{msg("重试")}</Button>
+                    </div>
+                  ) : space.loading ? (
+                    <p role="status">{msg("正在加载工作区…")}</p>
+                  ) : (
+                    <OverviewPage tenant={tenantSlug} space={space} go={setTab} />
+                  )
+                ) : kind && (space.loading || space.error) && !showEditor ? (
+                  <div className="empty" role="status">
+                    {space.error ? (
+                      <>
+                        {msg("读取资源失败：")}
+                        {space.error.message}
+                        <Button onClick={space.refresh}>{msg("重试")}</Button>
+                      </>
+                    ) : (
+                      msg("正在加载工作区…")
+                    )}
                   </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="init-name">{msg("显示名称")}</Label>
-                    <Input
-                      id="init-name"
-                      value={newName}
-                      onChange={(e) => setNewName(e.target.value)}
-                      placeholder={msg("例如：电商业务工作区")}
-                    />
+                ) : tab === "yaml" ? (
+                  <YamlPage tenant={tenantSlug} dark={dark} />
+                ) : kind && !resourceId ? (
+                  <CatalogPage
+                    key={kind}
+                    space={space}
+                    kind={kind}
+                    go={setTab}
+                    initialField={kind === "tools" ? toolsSourceFilter : undefined}
+                    onClearInitialField={() => setToolsSourceFilter("")}
+                    onViewSourceTools={(sourceName) => {
+                      setToolsSourceFilter(sourceName);
+                      void setTab("tools");
+                    }}
+                  />
+                ) : kind && !showEditor ? (
+                  <div className="empty">
+                    {msg("找不到此资源")}
+                    <Button onClick={() => setTab(kind)}>{msg("返回列表")}</Button>
                   </div>
-                  <Button
-                    className="w-full"
-                    onClick={() => createTenantMut.mutate()}
-                    disabled={!newSlug.trim() || createTenantMut.isPending}
-                  >
-                    {createTenantMut.isPending ? msg("创建中...") : msg("创建并进入工作区")}
-                  </Button>
-                </CardContent>
-              </Card>
-            </div>
-          ) : (
-            <Suspense key={route} fallback={<p role="status">{msg("正在载入页面…")}</p>}>
-              {(kind || tab === "overview") && (space.loading || space.error) && !showEditor ? (
-                <div className="empty" role="status">{space.error ? <>{msg("读取资源失败：")}{space.error.message}<Button onClick={space.refresh}>{msg("重试")}</Button></> : msg("正在加载工作空间…")}</div>
-              ) : tab === "overview" ? (
-                <OverviewPage space={space} title={activeTenant.name || tenantSlug} go={setTab} publish={review} />
-              ) : kind && !resourceId ? (
-                <CatalogPage key={kind} space={space} kind={kind} go={setTab} />
-              ) : kind && !showEditor ? (
-                <div className="empty">{msg("找不到此资源")}<Button onClick={() => setTab(kind)}>{msg("返回列表")}</Button></div>
-              ) : null}
-              {showEditor && tab === "connections" && (
-                <ConnectionsPage tenant={tenantSlug} item={space.config.connections.find(s => s.id === resourceId)}
-                  onCreateToolFromTable={async (sourceName, sql) => {
-                    if (dirty.current && !await confirmDiscard()) return;
-                    dirty.current = false;
-                    setToolDraftSQL({ sourceName, sql });
-                    setTab("tools", "new");
-                  }} />
-              )}
-              {showEditor && tab === "tools" && (
-                <ToolsPage tenant={tenantSlug} dark={dark} item={space.config.tools.find(t => t.id === resourceId)}
-                  onBind={name => {
-                    const tool = space.config.tools.find(t => t.name === name);
-                    if (tool) setTab("endpoints", "new/" + tool.id);
-                    else toast.info(msg("正在同步工具，请稍后再试"));
-                  }}
-                  initialDraft={toolDraftSQL} onClearInitialDraft={() => setToolDraftSQL(null)} />
-              )}
-              {showEditor && tab === "endpoints" && <EndpointsPage tenant={tenantSlug}
-                initialTool={resourceId === "new" ? space.config.tools.find(t => t.id === toolId)?.name : undefined}
-                item={space.config.endpoints.find(e => e.id === resourceId)} onTry={slug => setTab("playground", slug)} />}
-              {tab === "playground" && <PlaygroundPage tenant={tenantSlug} initialSlug={resourceId ?? ""} />}
-              {tab === "deployments" && <DeploymentsPage changes={<Changes space={space} go={setTab} />} tenant={tenantSlug} onPublish={review} publishing={publishMut.isPending} />}
-              {showEditor && tab === "apps" && <AppsPage tenant={tenantSlug} item={space.config.apps.find(a => a.id === resourceId)} dark={dark} />}
-              {tab === "logs" && <LogsPage tenant={tenantSlug} />}
-              {tab === "settings" && <SettingsPage tenant={tenantSlug} />}
-            </Suspense>
-          )}
-        </div>
+                ) : null}
+                {showEditor && tab === "tools" && (
+                  <ToolsPage
+                    tenant={tenantSlug}
+                    dark={dark}
+                    item={space.config.tools.find((t) => t.id === resourceId)}
+                    isNew={resourceId === "new"}
+                    pendingToolNames={new Set((space.diff?.changes ?? []).filter((c) => c.kind === "tools").map((c) => c.name))}
+                    initialDraft={toolDraftSQL}
+                    onClearInitialDraft={() => setToolDraftSQL(null)}
+                    onSelectTool={(id) => void setTab("tools", id || undefined)}
+                  />
+                )}
+                {showEditor && tab === "connections" && (
+                  <ConnectionsPage
+                    tenant={tenantSlug}
+                    item={space.config.connections.find((s) => s.id === resourceId)}
+                    onCreateTool={async (sourceName) => {
+                      if (dirty.current && !(await confirmDiscard())) return;
+                      dirty.current = false;
+                      setToolDraftSQL({ sourceName, sql: "" });
+                      setTab("tools", "new");
+                    }}
+                  />
+                )}
+                {showEditor && tab === "endpoints" && (
+                  <EndpointsPage
+                    tenant={tenantSlug}
+                    item={activeEndpoint}
+                    liveEndpoints={space.diff?.liveEndpoints}
+                    pending={
+                      !!space.diff?.changes.some(
+                        (change) => change.kind === "endpoints" && change.name === activeEndpoint?.slug,
+                      )
+                    }
+                    onPublish={review}
+                    onTry={(slug) => setTab("playground", slug)}
+                  />
+                )}
+                {tab === "playground" && (
+                  <PlaygroundPage
+                    tenant={tenantSlug}
+                    initialSlug={resourceId ?? ""}
+                    liveEndpoints={space.diff?.liveEndpoints}
+                    onPublish={review}
+                  />
+                )}
+                {tab === "deployments" && (
+                  <DeploymentsPage
+                    changes={<Changes space={space} go={setTab} />}
+                    tenant={tenantSlug}
+                    onPublish={review}
+                    publishing={publishMut.isPending}
+                  />
+                )}
+                {showEditor && tab === "apps" && (
+                  <FilesPage
+                    tenant={tenantSlug}
+                    item={space.config.apps.find((a) => a.id === resourceId)}
+                    done={() => setTab("apps")}
+                    dark={dark}
+                  />
+                )}
+                {(tab === "api-docs" || tab === "coding-agent") && <ManagementMcpPage tenant={tenantSlug} />}
+                {tab === "logs" && <LogsPage tenant={tenantSlug} />}
+                {tab === "settings" && <SettingsPage key={tenantSlug} />}
+              </Suspense>
+            )}
+          </div>
         </DirtyContext.Provider>
       </SidebarInset>
 
-      <Dialog open={searchOpen} onOpenChange={open => { setSearchOpen(open); setSearch(""); }}>
-        <DialogContent className="sm:max-w-lg" onKeyDown={e => {
-          if (e.nativeEvent.isComposing || !["ArrowDown", "ArrowUp"].includes(e.key)) return;
-          e.preventDefault();
-          const entries = [...e.currentTarget.querySelectorAll<HTMLElement>("input,[data-jump]")];
-          const index = entries.indexOf(document.activeElement as HTMLElement);
-          entries[(index + (e.key === "ArrowDown" ? 1 : -1) + entries.length) % entries.length]?.focus();
-        }}>
+      <Dialog
+        open={searchOpen}
+        onOpenChange={(open) => {
+          setSearchOpen(open);
+          setSearch("");
+        }}
+      >
+        <DialogContent
+          className="sm:max-w-lg"
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || !["ArrowDown", "ArrowUp"].includes(e.key)) return;
+            e.preventDefault();
+            const entries = [...e.currentTarget.querySelectorAll<HTMLElement>("input,[data-jump]")];
+            const index = entries.indexOf(document.activeElement as HTMLElement);
+            entries[(index + (e.key === "ArrowDown" ? 1 : -1) + entries.length) % entries.length]?.focus();
+          }}
+        >
           <DialogHeader>
             <DialogTitle>{msg("快速跳转")}</DialogTitle>
             <DialogDescription>{msg("用 ↑ ↓ 选择，按 Enter 打开，Esc 关闭。")}</DialogDescription>
           </DialogHeader>
-          <Input autoFocus aria-label={msg("搜索资源或页面")} placeholder={msg("搜索资源、端点或页面")} value={search} onChange={e => setSearch(e.target.value)}
-            onKeyDown={e => { if (!e.nativeEvent.isComposing && e.key === "Enter" && matches[0]) setTab(matches[0].id, matches[0].resource); }} />
+          <Input
+            autoFocus
+            aria-label={msg("搜索资源或页面")}
+            placeholder={msg("搜索资源、端点或页面")}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => {
+              if (!e.nativeEvent.isComposing && e.key === "Enter" && matches[0])
+                setTab(matches[0].id, matches[0].resource);
+            }}
+          />
           <div className="grid max-h-[50vh] overflow-auto">
-            {matches.map(item => <Button data-jump key={item.id + item.resource} variant="ghost" className="min-w-0 justify-start focus-visible:bg-secondary" onClick={() => setTab(item.id, item.resource)}>
-              <item.icon /><span className="truncate">{item.label}</span><small className="ml-auto text-muted-foreground">{item.resource ? meta[item.id as keyof typeof meta].name : item.hint}</small>
-            </Button>)}
+            {matches.map((item) => (
+              <Button
+                data-jump
+                key={item.id + item.resource}
+                variant="ghost"
+                className="min-w-0 justify-start focus-visible:bg-secondary"
+                onClick={() => setTab(item.id, item.resource)}
+              >
+                <item.icon />
+                <span className="truncate">{item.label}</span>
+                <small className="ml-auto text-muted-foreground">
+                  {item.resource ? meta[item.id as keyof typeof meta].name : item.hint}
+                </small>
+              </Button>
+            ))}
             {!matches.length && <p>{msg("没有匹配的页面")}</p>}
           </div>
         </DialogContent>
       </Dialog>
-      <Dialog open={confirmOpen} onOpenChange={open => { if (!publishMut.isPending) { publishMut.reset(); setConfirmOpen(open); } }}>
+      <Dialog
+        open={confirmOpen}
+        onOpenChange={(open) => {
+          if (!publishMut.isPending) {
+            publishMut.reset();
+            setConfirmOpen(open);
+          }
+        }}
+      >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{msg("发布命名空间「{0}」？", tenantSlug)}</DialogTitle>
-            <DialogDescription>{msg("所有已保存的变更将一起更新到线上 MCP 服务。未保存的内容不会发布。")}</DialogDescription>
+            <DialogTitle>{msg("发布工作区「{0}」？", tenantSlug)}</DialogTitle>
+            <DialogDescription>
+              {msg("所有已保存的变更将一起更新到线上 MCP 服务。未保存的内容不会发布。")}
+            </DialogDescription>
           </DialogHeader>
-          <Suspense fallback={msg("正在读取变更…")}><Changes space={space} /></Suspense>
-          {publishMut.isError && <p className="text-sm text-destructive" role="alert">{publishMut.error.message}</p>}
-          <Input aria-label={msg("发布说明")} placeholder={msg("发布说明（选填）")} value={message} onChange={e => setMessage(e.target.value)} />
+          {dirty.current && (
+            <Alert>
+              <AlertTriangle className="size-4" />
+              <AlertDescription className="text-xs">
+                {msg("当前编辑器存在未保存的修改，请先保存后再发布，否则这些改动不会生效。")}
+              </AlertDescription>
+            </Alert>
+          )}
+          <Suspense fallback={msg("正在读取变更…")}>
+            <Changes space={space} />
+          </Suspense>
+          {incompleteApps.map((app) => (
+            <Button
+              key={app.id}
+              variant="outline"
+              onClick={() => {
+                setConfirmOpen(false);
+                void setTab("apps", app.id);
+              }}
+            >
+              {msg("补充 HTML：{0}", app.name)}
+            </Button>
+          ))}
+          {incompleteSources.map((source) => (
+            <Button
+              key={source.id}
+              variant="outline"
+              onClick={() => {
+                setConfirmOpen(false);
+                void setTab("connections", source.id);
+              }}
+            >
+              {msg("配置数据源：{0}", source.name)}
+            </Button>
+          ))}
+          {publishMut.isError && (
+            <p className="text-sm text-destructive" role="alert">
+              {publishMut.error.message}
+            </p>
+          )}
+          <Input
+            aria-label={msg("发布说明")}
+            placeholder={msg("发布说明（选填）")}
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+          />
           <DialogFooter>
-            <Button variant="outline" disabled={publishMut.isPending} onClick={() => { publishMut.reset(); setConfirmOpen(false); }}>{msg("取消")}</Button>
-            <Button disabled={publishMut.isPending || !activeTenant || space.fetching || !space.diff} onClick={() => publishMut.mutate(tenantSlug)}>
+            <Button
+              variant="outline"
+              disabled={publishMut.isPending}
+              onClick={() => {
+                publishMut.reset();
+                setConfirmOpen(false);
+              }}
+            >
+              {msg("取消")}
+            </Button>
+            <Button
+              disabled={
+                publishMut.isPending ||
+                !activeTenant ||
+                !reviewRevision ||
+                space.fetching ||
+                !space.diff ||
+                incompleteApps.length > 0 ||
+                incompleteSources.length > 0
+              }
+              onClick={() => publishMut.mutate(tenantSlug)}
+            >
               {publishMut.isPending ? msg("正在发布…") : msg("确认发布")}
             </Button>
           </DialogFooter>
@@ -536,14 +920,15 @@ function StudioShell() {
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{msg("新建租户空间")}</DialogTitle>
+            <DialogTitle>{msg("新建工作区")}</DialogTitle>
             <DialogDescription>
-              {msg("租户标识将用于 MCP 访问路径（例如")} <code className="font-mono">/mcp/slug/endpoint</code>{msg("），仅支持小写字母、数字、下划线或短横线。")}
+              {msg("工作区标识将用于 MCP 访问路径（例如")} <code className="font-mono">/mcp/slug/endpoint</code>
+              {msg("），仅支持小写字母、数字、下划线或短横线。")}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2">
             <div className="space-y-1.5">
-              <Label htmlFor="modal-slug">{msg("租户标识（Slug）")}</Label>
+              <Label htmlFor="modal-slug">{msg("工作区标识（Slug）")}</Label>
               <Input
                 id="modal-slug"
                 value={newSlug}
@@ -567,7 +952,9 @@ function StudioShell() {
               {msg("取消")}
             </Button>
             <Button
-              onClick={async () => { if (!dirty.current || await confirmDiscard()) createTenantMut.mutate(); }}
+              onClick={async () => {
+                if (!dirty.current || (await confirmDiscard())) createTenantMut.mutate();
+              }}
               disabled={!newSlug.trim() || createTenantMut.isPending}
             >
               {createTenantMut.isPending ? msg("创建中...") : msg("确认创建")}
@@ -576,7 +963,14 @@ function StudioShell() {
         </DialogContent>
       </Dialog>
 
-      <Toaster theme={dark ? "dark" : "light"} richColors position="bottom-center" visibleToasts={1} duration={2400} />
+      <Toaster
+        theme={dark ? "dark" : "light"}
+        richColors
+        position="bottom-center"
+        visibleToasts={3}
+        duration={4000}
+        closeButton
+      />
     </SidebarProvider>
   );
 }
@@ -584,7 +978,9 @@ function StudioShell() {
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <ConfirmProvider><StudioShell /></ConfirmProvider>
+      <ConfirmProvider>
+        <StudioShell />
+      </ConfirmProvider>
     </QueryClientProvider>
   );
 }

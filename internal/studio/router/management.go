@@ -39,7 +39,7 @@ func managementTools() []object {
 }
 
 // ManagementMCP is a stateless, JSON-only Streamable HTTP endpoint for local agents.
-// No client-supplied tenant, source configuration, template or runtime command is accepted.
+// No client-supplied tenant, source configuration, runtime command or published endpoint is accepted.
 func ManagementMCP(st *store.Store, tenant, token string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if len(token) < 32 || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
@@ -51,83 +51,88 @@ func ManagementMCP(st *store.Store, tenant, token string) http.Handler {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if media != "application/json" {
-			w.WriteHeader(http.StatusUnsupportedMediaType)
-			return
-		}
-		var req struct {
-			JSONRPC string
-			ID      json.RawMessage
-			Method  string
-			Params  json.RawMessage
-		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-		if err != nil {
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		reply := func(result any, code int, msg string) {
-			resp := object{"jsonrpc": "2.0", "id": req.ID}
-			if code != 0 {
-				resp["error"] = object{"code": code, "message": msg}
-			} else {
-				resp["result"] = result
-			}
-			_ = json.NewEncoder(w).Encode(resp)
-		}
-		if !json.Valid(body) {
-			reply(nil, -32700, "Parse error")
-			return
-		}
-		if json.Unmarshal(body, &req) != nil || req.JSONRPC != "2.0" || req.Method == "" {
-			reply(nil, -32600, "Invalid request")
-			return
-		}
-		if req.ID == nil {
-			w.WriteHeader(http.StatusAccepted)
-			return
-		}
-		if !bytes.ContainsRune([]byte("\"-0123456789"), rune(req.ID[0])) {
-			req.ID = nil
-			reply(nil, -32600, "Invalid id")
-			return
-		}
-		switch req.Method {
-		case "initialize":
-			var p struct{ ProtocolVersion string }
-			_ = json.Unmarshal(req.Params, &p)
-			switch p.ProtocolVersion {
-			case "2025-03-26", "2025-06-18", "2025-11-25":
-			default:
-				p.ProtocolVersion = "2025-06-18"
-			}
-			reply(object{"protocolVersion": p.ProtocolVersion, "capabilities": object{"tools": object{}}, "serverInfo": object{"name": "database-mcp-studio", "version": "0.1.0"}}, 0, "")
-		case "ping":
-			reply(object{}, 0, "")
-		case "tools/list":
-			reply(object{"tools": managementTools()}, 0, "")
-		case "tools/call":
-			var call struct {
-				Name      string
-				Arguments json.RawMessage
-			}
-			if json.Unmarshal(req.Params, &call) != nil || call.Name == "" {
-				reply(nil, -32602, "Invalid tool call")
-				return
-			}
-			data, err := runManagementTool(r.Context(), st, tenant, call.Name, call.Arguments)
-			content, _ := json.Marshal(data)
-			if err != nil {
-				content = []byte(err.Error())
-			}
-			reply(object{"isError": err != nil, "content": []object{{"type": "text", "text": string(content)}}}, 0, "")
-		default:
-			reply(nil, -32601, "Method not found")
-		}
+		serveAgentRPC(w, r, managementTools(), func(name string, args json.RawMessage) (any, error) {
+			return runManagementTool(r.Context(), st, tenant, name, args)
+		})
 	})
+}
+func serveAgentRPC(w http.ResponseWriter, r *http.Request, tools []object, callTool func(string, json.RawMessage) (any, error)) {
+	media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if media != "application/json" {
+		w.WriteHeader(http.StatusUnsupportedMediaType)
+		return
+	}
+	var req struct {
+		JSONRPC string
+		ID      json.RawMessage
+		Method  string
+		Params  json.RawMessage
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
+	if err != nil {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	reply := func(result any, code int, msg string) {
+		resp := object{"jsonrpc": "2.0", "id": req.ID}
+		if code != 0 {
+			resp["error"] = object{"code": code, "message": msg}
+		} else {
+			resp["result"] = result
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}
+	if !json.Valid(body) {
+		reply(nil, -32700, "Parse error")
+		return
+	}
+	if json.Unmarshal(body, &req) != nil || req.JSONRPC != "2.0" || req.Method == "" {
+		reply(nil, -32600, "Invalid request")
+		return
+	}
+	if req.ID == nil {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	if !bytes.ContainsRune([]byte("\"-0123456789"), rune(req.ID[0])) {
+		req.ID = nil
+		reply(nil, -32600, "Invalid id")
+		return
+	}
+	switch req.Method {
+	case "initialize":
+		var p struct{ ProtocolVersion string }
+		_ = json.Unmarshal(req.Params, &p)
+		switch p.ProtocolVersion {
+		case "2025-03-26", "2025-06-18", "2025-11-25":
+		default:
+			p.ProtocolVersion = "2025-06-18"
+		}
+		reply(object{"protocolVersion": p.ProtocolVersion, "capabilities": object{"tools": object{}}, "serverInfo": object{"name": "database-mcp-studio", "version": "0.1.0"}}, 0, "")
+	case "ping":
+		reply(object{}, 0, "")
+	case "tools/list":
+		reply(object{"tools": tools}, 0, "")
+	case "tools/call":
+		var call struct {
+			Name      string
+			Arguments json.RawMessage
+		}
+		if json.Unmarshal(req.Params, &call) != nil || call.Name == "" {
+			reply(nil, -32602, "Invalid tool call")
+			return
+		}
+		data, err := callTool(call.Name, call.Arguments)
+		content, _ := json.Marshal(data)
+		if err != nil {
+			content = []byte(err.Error())
+		}
+		reply(object{"isError": err != nil, "content": []object{{"type": "text", "text": string(content)}}}, 0, "")
+	default:
+		reply(nil, -32601, "Method not found")
+	}
 }
 
 func runManagementTool(ctx context.Context, st *store.Store, slug, name string, args json.RawMessage) (any, error) {

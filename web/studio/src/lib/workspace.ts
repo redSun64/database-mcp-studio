@@ -9,7 +9,7 @@ import type {
   SourceItem,
   ToolItem,
 } from "@toolbox-studio/shared";
-import { AppWindow, Database, SquareTerminal, Waypoints } from "lucide-react";
+import { Files, Database, Wrench, Waypoints } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "./api";
 
@@ -25,19 +25,19 @@ export const meta = {
     get empty() { return msg("连接数据库或 HTTP 服务，为自定义工具提供数据。"); },
   },
   tools: {
-    get create() { return msg("新建自定义工具"); },
-    icon: SquareTerminal,
-    get name() { return msg("自定义工具"); },
+    get create() { return msg("新建工具"); },
+    icon: Wrench,
+    get name() { return msg("工具"); },
     get field() { return msg("数据源"); },
     get relation() { return msg("使用端点"); },
     get empty() { return msg("选择已连接的数据源，配置查询、命令或 HTTP 请求，调试后绑定端点。"); },
   },
   apps: {
-    get create() { return msg("新建 MCP App"); },
-    icon: AppWindow, name: "MCP App",
+    get create() { return msg("上传文件"); },
+    icon: Files, get name() { return msg("MCP-App 资源"); },
     get field() { return msg("资源类型"); },
     get relation() { return msg("绑定工具"); },
-    get empty() { return msg("使用 HTML、模板或远程资源，为工具结果添加交互界面。"); },
+    get empty() { return msg("上传单文件 HTML，供工具展示查询结果。"); },
   },
   endpoints: {
     get create() { return msg("新建 MCP 端点"); },

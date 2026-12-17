@@ -88,7 +88,7 @@ func TestManagementMCP(t *testing.T) {
 		t.Fatal(rows, err)
 	}
 	logs, err := st.ListAuditLogs(ctx, tenant.ID, 10)
-	if err != nil || len(logs) != 1 || logs[0].Actor != "management-mcp" {
+	if err != nil || len(logs) != 1 || logs[0].Actor != "management-mcp" || logs[0].Action != "tool.create_draft" {
 		t.Fatal(logs, err)
 	}
 }

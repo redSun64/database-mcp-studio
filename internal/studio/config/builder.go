@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
+	"strings"
 
 	yaml "github.com/goccy/go-yaml"
 	"github.com/googleapis/mcp-toolbox/internal/group"
@@ -29,6 +31,33 @@ type EndpointMeta struct {
 // BuildServerConfig converts a tenant snapshot into an upstream server.ServerConfig
 // alongside Studio endpoint metadata for per-endpoint isolation.
 func BuildServerConfig(ctx context.Context, snap store.TenantSnapshot, cipher *crypto.Cipher) (server.ServerConfig, map[string]EndpointMeta, error) {
+	return buildServerConfig(ctx, snap, cipher, false)
+}
+
+var envPlaceholder = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z_0-9]*(:[^}]*)?\}`)
+
+// HasSourcePlaceholder checks for unexpanded Toolbox variables without reading server environment values.
+func HasSourcePlaceholder(value any) bool {
+	switch v := value.(type) {
+	case string:
+		return envPlaceholder.MatchString(v)
+	case map[string]any:
+		for _, item := range v {
+			if HasSourcePlaceholder(item) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if HasSourcePlaceholder(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func buildServerConfig(ctx context.Context, snap store.TenantSnapshot, cipher *crypto.Cipher, draft bool) (server.ServerConfig, map[string]EndpointMeta, error) {
 	cfg := server.ServerConfig{
 		Version: snap.Tenant.Slug,
 		// Studio manages telemetry/auth at the Studio server layer; disable strict extension checks only if needed.
@@ -58,6 +87,9 @@ func BuildServerConfig(ctx context.Context, snap store.TenantSnapshot, cipher *c
 				return cfg, nil, fmt.Errorf("decrypt source %q secrets: %w", src.Name, err)
 			}
 		}
+		if !draft && HasSourcePlaceholder(rawMap) {
+			return cfg, nil, fmt.Errorf("source %q: replace environment placeholders in Data sources before publishing", src.Name)
+		}
 		rawMap["name"] = src.Name
 		rawMap["type"] = src.Type
 		sc, err := server.UnmarshalYAMLSourceConfig(ctx, src.Name, rawMap)
@@ -73,6 +105,13 @@ func BuildServerConfig(ctx context.Context, snap store.TenantSnapshot, cipher *c
 	for _, app := range snap.Apps {
 		if !app.Enabled {
 			continue
+		}
+		if app.Type == "html" && strings.TrimSpace(app.Content) == "" {
+			if !draft {
+				return cfg, nil, fmt.Errorf("app %q: add HTML in MCP Apps before publishing", app.Name)
+			}
+			// Validate URI, permissions and tool bindings on a local copy only.
+			app.Content = "<!doctype html>"
 		}
 		rc, err := apps.BuildResourceConfig(app)
 		if err != nil {
@@ -116,7 +155,7 @@ func BuildServerConfig(ctx context.Context, snap store.TenantSnapshot, cipher *c
 			if _, ok := appsByName[t.UIResourceName]; !ok {
 				return cfg, nil, fmt.Errorf("tool %q references missing or disabled app %q", t.Name, t.UIResourceName)
 			}
-			rawMap["ui"] = map[string]any{"resource": t.UIResourceName}
+			rawMap["ui"] = ToolUI(rawMap, t.UIResourceName)
 		}
 
 		tc, err := server.UnmarshalYAMLToolConfig(ctx, t.Name, rawMap)
@@ -229,7 +268,17 @@ func BuildServerConfig(ctx context.Context, snap store.TenantSnapshot, cipher *c
 
 // ExportTenantYAML renders a tenant snapshot as multi-document Toolbox YAML with redacted secrets.
 func ExportTenantYAML(snap store.TenantSnapshot) ([]byte, error) {
-	var docs []any
+	docs, err := workspaceDocuments(snap, false)
+	if err != nil {
+		return nil, err
+	}
+	return encodeDocuments(docs)
+}
+
+type document = map[string]any
+
+func workspaceDocuments(snap store.TenantSnapshot, agent bool) ([]document, error) {
+	var docs []document
 
 	sourceTypes := make(map[string]string, len(snap.Sources))
 	for _, src := range snap.Sources {
@@ -242,6 +291,9 @@ func ExportTenantYAML(snap store.TenantSnapshot) ([]byte, error) {
 			return nil, err
 		}
 		m = crypto.RedactSensitiveMap(m)
+		if agent {
+			m = document{}
+		}
 		m["kind"] = "source"
 		m["name"] = src.Name
 		m["type"] = src.Type
@@ -256,6 +308,13 @@ func ExportTenantYAML(snap store.TenantSnapshot) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		if t.AuthRequiredJSON != "" && t.AuthRequiredJSON != "[]" {
+			var auth []string
+			if err := json.Unmarshal([]byte(t.AuthRequiredJSON), &auth); err != nil {
+				return nil, err
+			}
+			m["authRequired"] = auth
+		}
 		m["kind"] = "tool"
 		m["name"] = t.Name
 		m["type"] = t.Type
@@ -264,7 +323,7 @@ func ExportTenantYAML(snap store.TenantSnapshot) ([]byte, error) {
 			m["source"] = t.SourceName
 		}
 		if t.UIResourceName != "" {
-			m["ui"] = map[string]any{"resource": t.UIResourceName}
+			m["ui"] = ToolUI(m, t.UIResourceName)
 		}
 		docs = append(docs, m)
 	}
@@ -273,14 +332,27 @@ func ExportTenantYAML(snap store.TenantSnapshot) ([]byte, error) {
 		if !app.Enabled {
 			continue
 		}
-		doc := map[string]any{
-			"kind":     "resource",
-			"name":     app.Name,
-			"type":     "text",
-			"uri":      app.URI,
-			"mimeType": app.MimeType,
-			"ui":       true,
-			"text":     app.Content,
+		doc := document{"kind": "resource", "name": app.Name, "type": "file", "path": FilePath(app), "ui": true, "uri": app.URI, "mimeType": app.MimeType}
+		if app.PrefersBorder != nil {
+			doc["prefersBorder"] = *app.PrefersBorder
+		}
+		if app.Type == "html" {
+			opts, err := decodeJSONMap(app.ConfigJSON)
+			if err != nil {
+				return nil, err
+			}
+			for _, k := range []string{"permissions", "description"} {
+				if v, ok := opts[k]; ok {
+					doc[k] = v
+				}
+			}
+			csp, err := decodeJSONMap(app.CSPJSON)
+			if err != nil {
+				return nil, err
+			}
+			if len(csp) > 0 {
+				doc["csp"] = csp
+			}
 		}
 		docs = append(docs, doc)
 	}
@@ -324,6 +396,10 @@ func ExportTenantYAML(snap store.TenantSnapshot) ([]byte, error) {
 		})
 	}
 
+	return docs, nil
+}
+
+func encodeDocuments(docs []document) ([]byte, error) {
 	var out []byte
 	for i, d := range docs {
 		b, err := yaml.Marshal(d)
@@ -361,4 +437,12 @@ func decodeStringSlice(raw string) ([]string, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+func ToolUI(cfg document, name string) document {
+	ui := document{"resource": name}
+	if m, ok := cfg["ui"].(document); ok && m["visibility"] != nil {
+		ui["visibility"] = m["visibility"]
+	}
+	return ui
 }

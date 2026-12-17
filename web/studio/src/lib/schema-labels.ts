@@ -101,6 +101,7 @@ const labels: Record<string, string> = {
   "查询语句": "Query",
   "输入参数": "Input parameters",
   "填写要连接的数据库名称": "Enter the database name",
+  "返回查询元数据": "Include query metadata",
   "数据库文件路径": "Database file path"
 };
 

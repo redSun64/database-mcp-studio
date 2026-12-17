@@ -8,20 +8,9 @@ import type { EndpointItem, PrebuiltToolBinding } from "@toolbox-studio/shared";
 import { Disclosure } from "@/components/Disclosure";
 import { SourceIcon } from "@/components/SourcePicker";
 import { Filter, matches } from "@/components/Filter";
-import { Copy, KeyRound, ShieldCheck, X } from "lucide-react";
+import { Copy, KeyRound, Play, Rocket, ShieldCheck, X } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { useConfirm } from "@/components/ConfirmProvider";
 import { Button } from "@/components/ui/button";
@@ -57,7 +46,21 @@ async function copy(value: string, label: string) {
   }
 }
 
-export function EndpointsPage({ tenant, onTry, item, initialTool }: { tenant: string; item?: EndpointItem; initialTool?: string; onTry: (slug: string) => void }) {
+export function EndpointsPage({
+  tenant,
+  onTry,
+  onPublish,
+  liveEndpoints,
+  pending,
+  item,
+}: {
+  tenant: string;
+  item?: EndpointItem;
+  liveEndpoints?: ReadonlySet<string>;
+  pending: boolean;
+  onPublish?: () => void;
+  onTry: (slug: string) => void;
+}) {
   const ask = useConfirm();
   const qc = useQueryClient();
   const sources = useQuery({ queryKey: ["sources", tenant], queryFn: () => api.listSources(tenant) });
@@ -69,11 +72,12 @@ export function EndpointsPage({ tenant, onTry, item, initialTool }: { tenant: st
   const [slug, setSlug] = useState(item?.slug ?? "");
   const [name, setName] = useState(item?.name ?? "");
   const [description, setDescription] = useState(item?.description ?? "");
-  const [selectedTools, setSelectedTools] = useState<string[]>(() => initialTool ? [initialTool] : names(item?.toolNamesJson ?? "[]"));
+  const [selectedTools, setSelectedTools] = useState<string[]>(() => names(item?.toolNamesJson ?? "[]"));
   const [selectedPrebuilt, setSelectedPrebuilt] = useState<PrebuiltToolBinding[]>(() => prebuiltBindings(item?.prebuiltToolsJson));
   const [selectedApps, setSelectedApps] = useState<string[]>(() => names(item?.appNamesJson ?? "[]"));
   const [authMode, setAuthMode] = useState<"token" | "none">(item?.authMode ?? "token");
   const [activeSlug, setActiveSlug] = useState<string | null>(item?.slug ?? null);
+  const isLive = !!activeSlug && !!liveEndpoints?.has(activeSlug);
   const draft = useDraft(JSON.stringify([slug, name, description, selectedTools, selectedPrebuilt, selectedApps, authMode]));
   const [newTokenName, setNewTokenName] = useState(msg("默认客户端"));
   const [revealedToken, setRevealedToken] = useState<string | null>(null);
@@ -84,11 +88,12 @@ export function EndpointsPage({ tenant, onTry, item, initialTool }: { tenant: st
     enabled: !!activeSlug,
   });
 
+  const [version, setVersion] = useState(item?.updatedAt ?? "new");
   const saveMut = useMutation({
     onMutate: draft.snapshot,
     mutationFn: () => {
       if (!activeSlug && endpoints.data?.some(e => e.slug === slug.trim())) throw new Error(msg("端点标识已存在，请使用其他标识"));
-      return api.upsertEndpoint(tenant, {
+      return api.upsertEndpoint(tenant, version, {
         slug,
         name,
         description,
@@ -100,10 +105,11 @@ export function EndpointsPage({ tenant, onTry, item, initialTool }: { tenant: st
       });
     },
     onSuccess: (ep, _, saved) => {
+      setVersion(ep.updatedAt ?? "new");
       draft.saved(saved);
       qc.invalidateQueries({ queryKey: ["endpoints", tenant] });
       setActiveSlug(ep.slug);
-      toast.success(msg("端点「{0}」已保存", ep.slug));
+      toast.success(msg("端点「{0}」已保存，发布后对客户端生效", ep.slug));
     },
     onError: (err: Error) => toast.error(msg("保存失败：{0}", err.message)),
   });
@@ -127,9 +133,8 @@ export function EndpointsPage({ tenant, onTry, item, initialTool }: { tenant: st
     },
   });
 
-
-  const toggleItem = (list: string[], setList: (v: string[]) => void, item: string) => {
-    setList(list.includes(item) ? list.filter((x) => x !== item) : [...list, item]);
+  const toggleItem = (list: string[], setList: (v: string[]) => void, target: string) => {
+    setList(list.includes(target) ? list.filter((x) => x !== target) : [...list, target]);
   };
 
   const togglePrebuilt = (sourceName: string, toolName: string) => {
@@ -166,30 +171,115 @@ export function EndpointsPage({ tenant, onTry, item, initialTool }: { tenant: st
   };
 
   const [search, setSearch] = useState("");
-  const [appSearch, setAppSearch] = useState("");
   const visibleTools = (tools.data ?? []).filter(t => matches(search, t.name, t.type, t.sourceName, t.description));
-  const visibleApps = (apps.data ?? []).filter(a => matches(appSearch, a.name, a.uri));
   const groups = (sources.data ?? []).map(src => {
     const all = schemas.data?.prebuiltTools?.[src.type] ?? [];
     const catalog = all.filter(pb => matches(search, src.name, src.type, pb.toolName, pb.label, pb.description));
     return { src, catalog, total: all.length };
   }).filter(group => group.catalog.length);
   const totalToolCount = selectedTools.length + selectedPrebuilt.length;
+  const estSchemaTokens = totalToolCount * 145;
+  const [clientTab, setClientTab] = useState<"cursor" | "claude" | "adk" | "langgraph">("cursor");
 
   const address = urlFor(tenant, slug);
+  const epName = `${tenant}-${activeSlug || slug || "endpoint"}`;
+  const epUrl = `${window.location.origin}/mcp/${tenant}/${activeSlug || slug || "<slug>"}`;
+  const clientConfigJson = JSON.stringify(
+    {
+      mcpServers: {
+        [epName]: {
+          url: epUrl,
+          headers:
+            authMode === "token"
+              ? { Authorization: "Bearer <YOUR_ENDPOINT_TOKEN>" }
+              : undefined,
+        },
+      },
+    },
+    null,
+    2
+  );
+  const clientSnippets: Record<"cursor" | "claude" | "adk" | "langgraph", string> = {
+    cursor: clientConfigJson,
+    claude: JSON.stringify(
+      {
+        mcpServers: {
+          [epName]: {
+            command: "npx",
+            args:
+              authMode === "token"
+                ? ["-y", "mcp-remote", epUrl, "--header", "Authorization: Bearer <YOUR_ENDPOINT_TOKEN>"]
+                : ["-y", "mcp-remote", epUrl],
+          },
+        },
+      },
+      null,
+      2,
+    ),
+    adk: `from toolbox_core import ToolboxSyncClient\n\nwith ToolboxSyncClient("${window.location.origin}/mcp/${tenant}") as client:\n    tools = client.load_toolset("${activeSlug || slug || "<slug>"}")\n    print(f"Loaded {len(tools)} tools")`,
+    langgraph: `from langchain_mcp_adapters.client import MultiServerMCPClient\n\nclient = MultiServerMCPClient({\n    "${epName}": {\n        "url": "${epUrl}",\n        "transport": "streamable_http",\n    }\n})\ntools = await client.get_tools()`,
+  };
+
   return (
     <div className="space-y-5">
       <div className="page-heading">
-        <h1>{activeSlug || msg("新建 MCP 端点")} {draft.dirty && <small>{msg("未保存")}</small>}</h1>
-        {activeSlug && <Button variant="outline" onClick={() => onTry(activeSlug)}>{msg("在线调试")}</Button>}
+        <div className="flex flex-wrap items-center gap-2">
+          <h1>{activeSlug || msg("新建 MCP 端点")} {draft.dirty && <small>{msg("未保存")}</small>}</h1>
+          {activeSlug && (
+            <span className={"state " + (isLive && !pending ? "" : "changed")}>
+              {!isLive ? msg("未上线") : pending ? msg("待发布变更") : msg("已上线")}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          {activeSlug && (!isLive || pending) && onPublish && (
+            <Button size="sm" onClick={onPublish} disabled={draft.dirty}>
+              <Rocket className="size-3.5" />
+              {msg("发布上线")}
+            </Button>
+          )}
+          {activeSlug && isLive && (
+            <Button size="sm" variant="outline" onClick={() => onTry(activeSlug)}>
+              <Play className="size-3.5" />
+              {msg("端点调试")}
+            </Button>
+          )}
+        </div>
       </div>
       <div className="endpoint-design">
         <aside className="sheet-list">
           <h2>{msg("接入信息")}</h2>
-          {!activeSlug && <p>{msg("保存端点后即可管理访问凭据。")}</p>}
+          {slug && <>
           <code>{address}</code>
-          <Button size="sm" variant="outline" disabled={!slug} onClick={() => copy(address, msg("端点地址"))}><Copy />{msg("复制地址")}</Button>
-          <h2>{msg("授权工具 ·")} {totalToolCount}</h2>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" className="flex-1" disabled={!slug} onClick={() => copy(address, msg("端点地址"))}>
+              <Copy className="size-3.5" />{msg("复制地址")}
+            </Button>
+            <Button size="sm" variant="outline" className="flex-1" disabled={!slug} onClick={() => copy(clientConfigJson, msg("客户端配置"))}>
+              <Copy className="size-3.5" />{msg("复制客户端配置")}
+            </Button>
+          </div>
+            <Disclosure title={msg("MCP 客户端接入配置示例")}>
+              <div className="mt-2 space-y-2">
+                <Tabs value={clientTab} onValueChange={v => setClientTab(v as typeof clientTab)}>
+                  <TabsList className="h-7 w-full">
+                    <TabsTrigger value="cursor" className="text-2xs">Cursor</TabsTrigger>
+                    <TabsTrigger value="claude" className="text-2xs">Claude</TabsTrigger>
+                    <TabsTrigger value="adk" className="text-2xs">ADK</TabsTrigger>
+                    <TabsTrigger value="langgraph" className="text-2xs">LangGraph</TabsTrigger>
+                  </TabsList>
+                </Tabs>
+                <pre className="max-h-56 overflow-auto rounded-md border bg-muted/40 p-2.5 font-mono text-2xs">
+                  {clientSnippets[clientTab]}
+                </pre>
+                <Button size="xs" variant="outline" className="w-full" onClick={() => copy(clientSnippets[clientTab], msg("客户端配置"))}>
+                  <Copy className="size-3" />{msg("复制当前配置")}
+                </Button>
+              </div>
+            </Disclosure>
+          </>}
+          {totalToolCount > 0 && <details>
+          <summary className="cursor-pointer text-sm">{msg("授权工具 ·")} {totalToolCount}</summary>
           {selectedTools.map(tool => <code className="flex items-center justify-between gap-1" key={tool}>{tool}
             <Button size="icon" variant="ghost" aria-label={msg("移除工具 ") + tool} onClick={() => toggleItem(selectedTools, setSelectedTools, tool)}><X /></Button>
           </code>)}
@@ -200,12 +290,14 @@ export function EndpointsPage({ tenant, onTry, item, initialTool }: { tenant: st
               <Button size="icon" variant="ghost" aria-label={msg("移除预置工具 ") + (pb.name || pb.toolName)} onClick={() => togglePrebuilt(pb.sourceName, pb.toolName)}><X /></Button>
             </code>
           ))}
-          {totalToolCount === 0 && <p>{msg("还没有选择工具")}</p>}
-          <h2>MCP Apps · {selectedApps.length}</h2>
+          </details>}
+          {selectedApps.length > 0 && <details>
+          <summary className="cursor-pointer text-sm">MCP Apps · {selectedApps.length}</summary>
           {selectedApps.map(app => <code className="flex items-center justify-between gap-1" key={app}>{app}
             <Button size="icon" variant="ghost" aria-label={msg("移除应用 ") + app} onClick={() => toggleItem(selectedApps, setSelectedApps, app)}><X /></Button>
           </code>)}
-          <p>{authMode === "token" ? msg("客户端需携带访问凭据。") : msg("公开端点无需凭据即可访问。")}{msg("配置发布后生效。")}</p>
+          </details>}
+          <p>{authMode === "token" ? msg("客户端需携带访问凭据。") : msg("公开端点无需凭据即可访问。")} {msg("配置发布后生效。")}</p>
         </aside>
         <Card>
           <Tabs key={activeSlug ?? ""} defaultValue="config">
@@ -214,8 +306,7 @@ export function EndpointsPage({ tenant, onTry, item, initialTool }: { tenant: st
                 <TabsList variant="line" className="endpoint-tabs">
                   <TabsTrigger value="config">{msg("基本配置")}</TabsTrigger>
                   <TabsTrigger value="tools">{msg("工具授权 (")}{totalToolCount})</TabsTrigger>
-                  <TabsTrigger value="apps">MCP Apps ({selectedApps.length})</TabsTrigger>
-                  <TabsTrigger value="tokens" disabled={!activeSlug}>{msg("访问凭据")}</TabsTrigger>
+                  {activeSlug && <TabsTrigger value="tokens">{msg("访问凭据")}</TabsTrigger>}
                 </TabsList>
               </div>
             </CardHeader>
@@ -229,7 +320,12 @@ export function EndpointsPage({ tenant, onTry, item, initialTool }: { tenant: st
                       id="ep-slug"
                       value={slug}
                       disabled={!!activeSlug || saveMut.isPending}
-                      onChange={(e) => setSlug(e.target.value)}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        if (name === slug) setName(next);
+                        setSlug(next);
+                      }}
+                      required
                       className="font-mono"
                     />
                   </div>
@@ -249,19 +345,55 @@ export function EndpointsPage({ tenant, onTry, item, initialTool }: { tenant: st
 
                 <div className="space-y-1.5">
                   <Label htmlFor="ep-name">{msg("展示名称")}</Label>
-                  <Input id="ep-name" value={name} onChange={(e) => setName(e.target.value)} />
+                  <Input id="ep-name" required value={name} onChange={(e) => setName(e.target.value)} />
                 </div>
 
                 <div className="space-y-2">
                   <Label htmlFor="ep-description">{msg("服务说明")}</Label>
                   <Input id="ep-description" value={description} onChange={e => setDescription(e.target.value)} />
                 </div>
-                {!activeSlug && <p className="text-xs text-muted-foreground">{msg("在「工具授权」中选择要开放的工具，保存后可签发凭据。")}</p>}
+                {!activeSlug && !totalToolCount && <p className="text-xs text-muted-foreground">{msg("在「工具授权」中选择要开放的工具。")}</p>}
+                {(apps.data ?? []).length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Label>MCP Apps ({selectedApps.length})</Label>
+                      <span className="text-2xs text-muted-foreground">
+                        {msg("选择随此端点暴露的交互界面资源")}
+                      </span>
+                    </div>
+                    <ScrollArea className="pick-list">
+                      <div className="space-y-2">
+                        {(apps.data ?? []).map((app) => (
+                          <div key={app.id} className="flex items-center justify-between gap-2">
+                            <label className="flex cursor-pointer items-center gap-2 text-xs">
+                              <Checkbox
+                                checked={selectedApps.includes(app.name)}
+                                onCheckedChange={() =>
+                                  toggleItem(selectedApps, setSelectedApps, app.name)
+                                }
+                              />
+                              <span className="font-medium">{app.name}</span>
+                            </label>
+                            <Badge variant="outline" className="text-3xs">
+                              {app.type}
+                            </Badge>
+                          </div>
+                        ))}
+                      </div>
+                    </ScrollArea>
+                  </div>
+                )}
+
               </TabsContent>
               <TabsContent value="tools" className="space-y-4 pt-2">
                 <Filter label={msg("搜索工具、类型或数据源")} value={search} change={setSearch} empty={!visibleTools.length && !groups.length} />
                 <div className="space-y-2">
-                  <Label>{msg("自定义工具 (")}{selectedTools.length})</Label>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label>{msg("自定义工具 (")}{selectedTools.length})</Label>
+                    <Badge variant="secondary" className="text-2xs font-normal">
+                      {msg("预估上下文")} ~{estSchemaTokens} tokens
+                    </Badge>
+                  </div>
                   <ScrollArea className="pick-list">
                     <div className="space-y-2">
                       {visibleTools.map((t) => (
@@ -273,14 +405,14 @@ export function EndpointsPage({ tenant, onTry, item, initialTool }: { tenant: st
                                 toggleItem(selectedTools, setSelectedTools, t.name)
                               }
                             />
-                            <span className="font-mono font-medium">{t.name}</span>
+                            <span className="font-medium">{t.name}</span>
                           </label>
                           <div className="flex items-center gap-1">
-                            <Badge variant="outline" className="text-[10px]">
+                            <Badge variant="outline" className="text-3xs">
                               {t.type}
                             </Badge>
                             {t.uiResourceName && (
-                              <Badge variant="secondary" className="text-[10px]">
+                              <Badge variant="secondary" className="text-3xs">
                                 UI: {t.uiResourceName}
                               </Badge>
                             )}
@@ -298,7 +430,7 @@ export function EndpointsPage({ tenant, onTry, item, initialTool }: { tenant: st
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <Label>{msg("预置数据库工具 (")}{selectedPrebuilt.length})</Label>
-                    <span className="text-[11px] text-muted-foreground">
+                    <span className="text-2xs text-muted-foreground">
                       {msg("免写 SQL，按数据源直接开放 list_tables、execute_sql 等内置能力")}
                     </span>
                   </div>
@@ -309,7 +441,7 @@ export function EndpointsPage({ tenant, onTry, item, initialTool }: { tenant: st
                         <Disclosure key={src.id + String(!!search)} defaultOpen={!!search || selectedCount > 0 || (sources.data?.length ?? 0) <= 2}
                           className="rounded-md border bg-card" title={<>
                             <SourceIcon type={src.type} />
-                            <span className="truncate font-mono" title={src.name}>{src.name}</span>
+                            <span className="truncate" title={src.name}>{src.name}</span>
                             <span className="ml-auto shrink-0 text-muted-foreground">{msg("已选")} {selectedCount} / {total}</span>
                           </>}>
                           <ScrollArea className="border-t px-3 py-2 [&_[data-slot=scroll-area-viewport]]:max-h-60 [&_[data-slot=scroll-area-viewport]>div]:!block">
@@ -329,25 +461,25 @@ export function EndpointsPage({ tenant, onTry, item, initialTool }: { tenant: st
                                       />
                                       <div className="min-w-0 space-y-0.5">
                                         <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                                          <span className="font-mono font-medium">{pb.toolName}</span>
+                                          <span className="font-medium">{pb.toolName}</span>
                                           <span className="text-muted-foreground">· {pb.label.replace(/\s*\([^)]*\)\s*$/, "")}</span>
                                           {checked && binding?.name && binding.name !== pb.toolName && (
-                                            <Badge variant="secondary" className="font-mono text-[10px]">
+                                            <Badge variant="secondary" className="text-3xs">
                                               {msg("暴露为")} {binding.name}
                                             </Badge>
                                           )}
                                         </div>
-                                        <p className="text-[11px] leading-snug text-muted-foreground">
+                                        <p className="text-2xs leading-snug text-muted-foreground">
                                           {pb.description}
                                         </p>
                                       </div>
                                     </label>
                                     <div className="flex shrink-0 items-center gap-1">
-                                      <Badge variant="outline" className="text-[10px] font-normal">
+                                      <Badge variant="outline" className="text-3xs font-normal">
                                         {categoryText(pb.category)}
                                       </Badge>
                                       {!pb.readOnly && (
-                                        <Badge variant="secondary" className="text-[10px] font-normal">
+                                        <Badge variant="secondary" className="text-3xs font-normal">
                                           {msg("可执行写操作")}
                                         </Badge>
                                       )}
@@ -362,39 +494,44 @@ export function EndpointsPage({ tenant, onTry, item, initialTool }: { tenant: st
                     })}
                     {(sources.data ?? []).filter((s) => (schemas.data?.prebuiltTools?.[s.type]?.length ?? 0) > 0).length === 0 && (
                       <p className="rounded-md border p-3 text-xs text-muted-foreground">
-                        {msg("当前命名空间暂无支持预置工具的数据库数据源，可先前往「数据源」添加 SQLite / PostgreSQL / MySQL 等连接。")}
+                        {msg("当前工作区暂无支持预置工具的数据库数据源，可先前往「数据源」添加 SQLite / PostgreSQL / MySQL 等连接。")}
                       </p>
                     )}
                   </div>
                 </div>
 
-              </TabsContent>
-              <TabsContent value="apps" className="space-y-4 pt-2">
-                <Filter label={msg("搜索应用或 URI")} value={appSearch} change={setAppSearch} empty={!visibleApps.length} />
-                <div className="space-y-2">
-                  <Label>{msg("附加可读取的 MCP Apps (")}{selectedApps.length})</Label>
-                  <ScrollArea className="pick-list">
-                    <div className="space-y-2">
-                      {visibleApps.map((a) => (
-                        <label key={a.id} className="flex items-center gap-2 text-xs cursor-pointer">
-                          <Checkbox
-                            checked={selectedApps.includes(a.name)}
-                            onCheckedChange={() => toggleItem(selectedApps, setSelectedApps, a.name)}
-                          />
-                          <span className="font-mono">{a.name}</span>
-                          <span className="font-mono text-muted-foreground">{a.uri}</span>
-                        </label>
-                      ))}
-                      {(apps.data ?? []).length === 0 && (
-                        <p className="text-xs text-muted-foreground">{msg("暂无 MCP Apps。")}</p>
-                      )}
+                {(apps.data ?? []).length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Label>MCP Apps ({selectedApps.length})</Label>
+                      <span className="text-2xs text-muted-foreground">
+                        {msg("选择随此端点暴露的交互界面资源")}
+                      </span>
                     </div>
-                  </ScrollArea>
-                </div>
-
+                    <ScrollArea className="pick-list">
+                      <div className="space-y-2">
+                        {(apps.data ?? []).map((app) => (
+                          <div key={app.id} className="flex items-center justify-between gap-2">
+                            <label className="flex cursor-pointer items-center gap-2 text-xs">
+                              <Checkbox
+                                checked={selectedApps.includes(app.name)}
+                                onCheckedChange={() =>
+                                  toggleItem(selectedApps, setSelectedApps, app.name)
+                                }
+                              />
+                              <span className="font-medium">{app.name}</span>
+                            </label>
+                            <Badge variant="outline" className="text-3xs">
+                              {app.type}
+                            </Badge>
+                          </div>
+                        ))}
+                      </div>
+                    </ScrollArea>
+                  </div>
+                )}
 
               </TabsContent>
-
               <TabsContent value="tokens" className="space-y-4 pt-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <Input
@@ -473,56 +610,37 @@ export function EndpointsPage({ tenant, onTry, item, initialTool }: { tenant: st
                     )}
                   </TableBody>
                 </Table>
-
-                {activeSlug && (
-                  <div className="space-y-2 border-t pt-4">
-                    <div className="flex items-center justify-between">
-                      <Label className="text-xs">{msg("MCP 客户端接入配置示例")}</Label>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          const snippet = JSON.stringify(
-                            {
-                              mcpServers: {
-                                [`${tenant}-${activeSlug}`]: {
-                                  url: `${window.location.origin}/mcp/${tenant}/${activeSlug}`,
-                                  headers:
-                                    authMode === "token"
-                                      ? { Authorization: "Bearer <YOUR_ENDPOINT_TOKEN>" }
-                                      : undefined,
-                                },
-                              },
-                            },
-                            null,
-                            2
-                          );
-                          void copy(snippet, msg("客户端配置"));
-                        }}
-                      >
-                        <Copy className="size-3.5" />
-                        {msg("复制配置")}
-                      </Button>
+                {(apps.data ?? []).length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Label>MCP Apps ({selectedApps.length})</Label>
+                      <span className="text-2xs text-muted-foreground">
+                        {msg("选择随此端点暴露的交互界面资源")}
+                      </span>
                     </div>
-                    <pre className="overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-xs">
-                      {JSON.stringify(
-                        {
-                          mcpServers: {
-                            [`${tenant}-${activeSlug}`]: {
-                              url: `${window.location.origin}/mcp/${tenant}/${activeSlug}`,
-                              headers:
-                                authMode === "token"
-                                  ? { Authorization: "Bearer <YOUR_ENDPOINT_TOKEN>" }
-                                  : undefined,
-                            },
-                          },
-                        },
-                        null,
-                        2
-                      )}
-                    </pre>
+                    <ScrollArea className="pick-list">
+                      <div className="space-y-2">
+                        {(apps.data ?? []).map((app) => (
+                          <div key={app.id} className="flex items-center justify-between gap-2">
+                            <label className="flex cursor-pointer items-center gap-2 text-xs">
+                              <Checkbox
+                                checked={selectedApps.includes(app.name)}
+                                onCheckedChange={() =>
+                                  toggleItem(selectedApps, setSelectedApps, app.name)
+                                }
+                              />
+                              <span className="font-medium">{app.name}</span>
+                            </label>
+                            <Badge variant="outline" className="text-3xs">
+                              {app.type}
+                            </Badge>
+                          </div>
+                        ))}
+                      </div>
+                    </ScrollArea>
                   </div>
                 )}
+
               </TabsContent>
               <div className="form-actions mt-4">
                 {(!slug.trim() || !name.trim()) && <span className="self-center text-xs text-muted-foreground">{msg("请先填写标识和展示名称")}</span>}

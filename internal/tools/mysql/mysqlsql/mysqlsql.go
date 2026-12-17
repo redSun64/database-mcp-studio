@@ -23,6 +23,7 @@ import (
 	yaml "github.com/goccy/go-yaml"
 	"github.com/googleapis/mcp-toolbox/internal/sources"
 	"github.com/googleapis/mcp-toolbox/internal/tools"
+	"github.com/googleapis/mcp-toolbox/internal/tools/querymeta"
 	"github.com/googleapis/mcp-toolbox/internal/util"
 	"github.com/googleapis/mcp-toolbox/internal/util/parameters"
 )
@@ -55,6 +56,7 @@ type Config struct {
 	Statement          string                `yaml:"statement" validate:"required"`
 	Parameters         parameters.Parameters `yaml:"parameters"`
 	TemplateParameters parameters.Parameters `yaml:"templateParameters"`
+	IncludeQueryMeta   bool                  `yaml:"includeQueryMeta,omitempty"`
 }
 
 // validate interface
@@ -115,6 +117,17 @@ func (t Tool) Invoke(ctx context.Context, s sources.Source, params parameters.Pa
 	resp, err := source.RunSQL(ctx, newStatement, sliceParams)
 	if err != nil {
 		return nil, util.ProcessGeneralError(err)
+	}
+	if t.Cfg.IncludeQueryMeta {
+		return querymeta.BuildStructuredResult(querymeta.Options{
+			ToolName:     t.Cfg.Name,
+			Dialect:      "mysql",
+			Statement:    newStatement,
+			Params:       sliceParams,
+			Args:         paramsMap,
+			SecureParams: querymeta.SecureParamNames(t.Cfg.Parameters, t.Cfg.TemplateParameters),
+			Rows:         resp,
+		}), nil
 	}
 	return resp, nil
 }

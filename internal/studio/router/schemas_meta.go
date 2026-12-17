@@ -240,6 +240,7 @@ var fieldLabels = map[string]string{
 	"query":              "查询语句",
 	"statement":          "查询语句",
 	"parameters":         "输入参数",
+	"includeQueryMeta":   "返回查询元数据",
 }
 
 func describe(id, label, source string, config any) TypeDescriptor {

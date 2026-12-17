@@ -17,6 +17,39 @@ func TestMySQLDatabaseRequired(t *testing.T) {
 	t.Fatal("missing required MySQL database field")
 }
 
+func TestSQLQueryMetaFields(t *testing.T) {
+	want := map[string]bool{
+		"mysql-sql":            true,
+		"mysql-execute-sql":    true,
+		"postgres-sql":         true,
+		"postgres-execute-sql": true,
+		"sqlite-sql":           true,
+		"sqlite-execute-sql":   true,
+		"mssql-sql":            true,
+		"mssql-execute-sql":    true,
+	}
+	for _, tool := range BuiltinSchemas()["tools"] {
+		if want[tool.Type] {
+			hasMeta := false
+			for _, f := range tool.Fields {
+				if f.Name == "includeChartParams" {
+					t.Fatalf("unexpected includeChartParams on %q", tool.Type)
+				}
+				if f.Name == "includeQueryMeta" {
+					hasMeta = true
+				}
+			}
+			if !hasMeta {
+				t.Fatalf("expected includeQueryMeta field on %q", tool.Type)
+			}
+			delete(want, tool.Type)
+		}
+	}
+	if len(want) > 0 {
+		t.Fatalf("missing SQL tools in BuiltinSchemas: %+v", want)
+	}
+}
+
 func TestDriverCatalog(t *testing.T) {
 	schemas := BuiltinSchemas()
 	drivers := map[string]int{}

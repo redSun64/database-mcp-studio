@@ -43,6 +43,20 @@ Environment variables:
 - `TOOLBOX_STUDIO_MASTER_KEY`: Master key for encrypting source secrets at rest
 - `TOOLBOX_STUDIO_ADMIN_TOKEN`: Optional bearer token protecting `/api/v1/*`
 
+## Importing Toolbox YAML
+
+In **Settings**, paste YAML and choose **Preview import**, or choose a YAML file to preview it. Preview (`POST /import-yaml?preview=true` under the tenant API) validates the merge without committing it. For a file-based UI resource (`type: file`, `ui: true`), optionally attach the trusted, self-contained HTML file named by `path`. Without an attachment, Studio reuses the existing app or saves a pending draft. Add missing HTML in **MCP Apps** and replace environment placeholders in **Data sources** before publishing. For example, attach `index.html` for `./ui/dist/index.html`. The server matches filenames only; it never opens a path from YAML. Use unique filenames. The import API accepts raw YAML or multipart fields `yaml` and repeated `html` files (2 MiB each, 10 MiB total including multipart overhead).
+
+Each named `group` becomes a token-protected endpoint at `/mcp/{workspace}/{group}` with its own tool list. Bound UI resources follow their tools. Import merges drafts in one transaction and validates references before commit. Configure actual connection values in Studio (YAML environment placeholders are not shell-expanded), issue endpoint tokens and publish separately.
+
+For MySQL, `includeQueryMeta: true` on `mysql-sql` or `mysql-execute-sql` adds rows, columns, query details and a widget hint to MCP structured content. Only enable it for trusted clients: SQL and non-secure bindings are visible. Use `includeChartParams: true` on `mysql-execute-sql` to require `chart_type` and `title`; specify `x_field` and `y_fields` for bar, line or pie charts, or `y_fields` for metrics. Use read-only database credentials and keep arbitrary SQL out of restricted groups.
+
+## Declarative template apps
+
+Choose **MCP Apps → New MCP App → Template**. Select one or more custom tools in the App configuration to bind them on save. Select a bound tool as the preview source. The App page shows when no debug result is loaded, links to the tool debugger (save the App first), and automatically loads the latest result for the selected tool when returning in the same browser session. Binding never executes SQL. Charts require explicit category and value field bindings; field inference is not used. The visual editor configures page title, subtitle, data path and an ordered list of components. Component fields can be selected from sample JSON keys. The JSON tab edits the same configuration directly. Supported components are `metric_cards`, `bar_chart`, `line_chart`, `pie_chart` and `table`; charts require `xField` and one or more `yFields` (or legacy `yField`); pie charts require exactly one value field. Set `stacked: true` for stacked bars and `width: "half"` to pair components on wide screens. The server validates the template before saving, previewing or publishing. Studio also checks that configured component fields exist in the current preview rows; missing fields block save and preview with a specific message.
+
+Run a tool in **Custom tools → Debug** and then open a template App in the same browser session. Its result becomes the sample JSON for preview and field suggestions. Template edits update the sandbox preview without reloading. The renderer reuses the Studio shadcn/ui components and Recharts chart wrapper, bundled into one self-contained HTML resource with no runtime network requests.
+
 ## Running Studio Tests
 
 ```bash

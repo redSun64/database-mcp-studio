@@ -1,6 +1,7 @@
 package router
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -8,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/render"
@@ -29,12 +32,16 @@ import (
 
 // APIHandler serves the Studio control-plane REST API under /api/v1.
 type APIHandler struct {
-	AdminToken      string
-	Store           *store.Store
-	Cipher          *crypto.Cipher
-	RuntimeMgr      *runtime.TenantRuntimeManager
-	Logger          log.Logger
-	Instrumentation *telemetry.Instrumentation
+	uploads          uploadTickets
+	AgentEnabled     bool
+	ManagementTenant string
+	ManagementURL    string
+	AdminToken       string
+	Store            *store.Store
+	Cipher           *crypto.Cipher
+	RuntimeMgr       *runtime.TenantRuntimeManager
+	Logger           log.Logger
+	Instrumentation  *telemetry.Instrumentation
 }
 
 // Router returns the chi router for /api/v1.
@@ -43,15 +50,22 @@ func (h *APIHandler) Router() chi.Router {
 	r.Use(h.adminAuthMiddleware)
 
 	r.Get("/meta/schemas", h.getMetaSchemas)
+	r.Get("/meta/management-mcp", h.managementStatus)
 	r.Get("/tenants", h.listTenants)
 	r.Post("/tenants", h.createTenant)
 
 	r.Route("/tenants/{tenant}", func(r chi.Router) {
 		r.Get("/", h.getTenant)
+		r.Get("/draft", h.workspaceDraft)
+		r.Post("/draft", h.workspaceDraft)
+		r.Get("/agents", h.agentKeys)
+		r.Post("/agents", h.agentKeys)
+		r.Delete("/agents/{id}", h.agentKeys)
 
 		r.Get("/sources", h.listSources)
 		r.Post("/sources", h.upsertSource)
 		r.Post("/sources/test", h.testSource)
+		r.Post("/sources/{name}/test", h.testStoredSource)
 		r.Get("/sources/{name}/schema", h.getSourceSchema)
 		r.Delete("/sources/{name}", h.deleteSource)
 
@@ -62,7 +76,6 @@ func (h *APIHandler) Router() chi.Router {
 
 		r.Get("/apps", h.listApps)
 		r.Post("/apps", h.upsertApp)
-		r.Post("/apps/preview", h.previewApp)
 		r.Delete("/apps/{name}", h.deleteApp)
 
 		r.Get("/endpoints", h.listEndpoints)
@@ -80,6 +93,7 @@ func (h *APIHandler) Router() chi.Router {
 		r.Get("/export-yaml", h.exportYAML)
 		r.Post("/import-yaml", h.importYAML)
 		r.Get("/audit-logs", h.listAuditLogs)
+		r.Get("/agent-guide", h.getAgentGuide)
 	})
 	return r
 }
@@ -162,15 +176,20 @@ func (h *APIHandler) listSources(w http.ResponseWriter, r *http.Request) {
 	for _, s := range items {
 		var cfg map[string]any
 		_ = json.Unmarshal([]byte(s.ConfigJSON), &cfg)
+		plain := cfg
+		if h.Cipher != nil {
+			plain, err = h.Cipher.DecryptSensitiveMap(cfg)
+		}
 		redacted = append(redacted, map[string]any{
-			"id":        s.ID,
-			"tenantId":  s.TenantID,
-			"name":      s.Name,
-			"type":      s.Type,
-			"config":    crypto.RedactSensitiveMap(cfg),
-			"enabled":   s.Enabled,
-			"createdAt": s.CreatedAt,
-			"updatedAt": s.UpdatedAt,
+			"needsConfiguration": err != nil || studioconfig.HasSourcePlaceholder(plain),
+			"id":                 s.ID,
+			"tenantId":           s.TenantID,
+			"name":               s.Name,
+			"type":               s.Type,
+			"config":             crypto.RedactSensitiveMap(cfg),
+			"enabled":            s.Enabled,
+			"createdAt":          s.CreatedAt,
+			"updatedAt":          s.UpdatedAt,
 		})
 	}
 	render.JSON(w, r, map[string]any{"items": redacted})
@@ -226,22 +245,25 @@ func (h *APIHandler) upsertSource(w http.ResponseWriter, r *http.Request) {
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
-	saved, err := h.Store.UpsertSource(r.Context(), t.ID, store.Source{
-		Name:       req.Name,
-		Type:       req.Type,
-		ConfigJSON: string(rawJSON),
-		Enabled:    enabled,
+	saved, err := saveRow(r, h.Store, t.ID, "source", strings.TrimSpace(req.Name), func(tx *store.Store) (store.Source, error) {
+		return tx.UpsertSource(r.Context(), t.ID, store.Source{
+			Name:       req.Name,
+			Type:       req.Type,
+			ConfigJSON: string(rawJSON),
+			Enabled:    enabled,
+		})
 	})
 	if err != nil {
 		writeStoreErr(w, r, err)
 		return
 	}
 	render.JSON(w, r, map[string]any{
-		"id":      saved.ID,
-		"name":    saved.Name,
-		"type":    saved.Type,
-		"config":  crypto.RedactSensitiveMap(req.Config),
-		"enabled": saved.Enabled,
+		"updatedAt": saved.UpdatedAt,
+		"id":        saved.ID,
+		"name":      saved.Name,
+		"type":      saved.Type,
+		"config":    crypto.RedactSensitiveMap(req.Config),
+		"enabled":   saved.Enabled,
 	})
 }
 
@@ -276,14 +298,62 @@ func (h *APIHandler) testSource(w http.ResponseWriter, r *http.Request) {
 	}
 	testCtx, cancel := context.WithTimeout(util.WithUserAgent(r.Context(), "toolbox-studio"), 10*time.Second)
 	defer cancel()
+	start := time.Now()
 	src, err := sc.Initialize(testCtx, h.Instrumentation.Tracer)
+	latencyMs := time.Since(start).Milliseconds()
 	if err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 	_ = runtime.CloseSource(src)
-	render.JSON(w, r, map[string]any{"ok": true})
+	render.JSON(w, r, map[string]any{"ok": true, "latencyMs": latencyMs})
+}
+
+func (h *APIHandler) testStoredSource(w http.ResponseWriter, r *http.Request) {
+	t, ok := h.resolveTenant(w, r)
+	if !ok {
+		return
+	}
+	name := chi.URLParam(r, "name")
+	testCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	start := time.Now()
+	src, err := h.openStoredSource(testCtx, t.ID, name)
+	latencyMs := time.Since(start).Milliseconds()
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeStoreErr(w, r, err)
+			return
+		}
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	_ = runtime.CloseSource(src)
+	render.JSON(w, r, map[string]any{"ok": true, "latencyMs": latencyMs})
+}
+
+// ManagementPath is separate from workspace business endpoints.
+const ManagementPath = "/management/mcp"
+
+func (h *APIHandler) managementStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	exists := false
+	if h.ManagementTenant != "" {
+		_, err := h.Store.GetTenantBySlug(r.Context(), h.ManagementTenant)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			writeError(w, r, http.StatusInternalServerError, "could not verify management workspace")
+			return
+		}
+		exists = err == nil
+	}
+	render.JSON(w, r, map[string]any{
+		"enabled":      h.ManagementTenant != "",
+		"tenant":       h.ManagementTenant,
+		"tenantExists": exists,
+		"url":          h.ManagementURL,
+	})
 }
 
 func (h *APIHandler) getMetaSchemas(w http.ResponseWriter, r *http.Request) {
@@ -348,22 +418,42 @@ func (h *APIHandler) getSourceSchema(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type debugInput struct {
+	Name        string          `json:"name"`
+	Type        string          `json:"type"`
+	SourceName  string          `json:"sourceName"`
+	Description string          `json:"description"`
+	Config      map[string]any  `json:"config"`
+	Arguments   json.RawMessage `json:"arguments"`
+}
+
 func (h *APIHandler) debugTool(w http.ResponseWriter, r *http.Request) {
 	t, ok := h.resolveTenant(w, r)
 	if !ok {
 		return
 	}
-	var req struct {
-		Name        string         `json:"name"`
-		Type        string         `json:"type"`
-		SourceName  string         `json:"sourceName"`
-		Description string         `json:"description"`
-		Config      map[string]any `json:"config"`
-		Arguments   map[string]any `json:"arguments"`
-	}
+	var req debugInput
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, r, http.StatusBadRequest, err.Error())
 		return
+	}
+	result, err := h.executeTool(r.Context(), t.ID, req)
+	if err != nil {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, object{"ok": false, "error": err.Error()})
+		return
+	}
+	render.JSON(w, r, result)
+}
+func (h *APIHandler) executeTool(ctx context.Context, tenantID string, req debugInput) (object, error) {
+	var err error
+	// Match MCP decoding: preserve integer arguments without changing how the
+	// YAML-backed configuration (including parameter defaults) is decoded.
+	var arguments map[string]any
+	if len(req.Arguments) > 0 {
+		if err := util.DecodeJSON(bytes.NewReader(req.Arguments), &arguments); err != nil {
+			return nil, err
+		}
 	}
 	if req.Name == "" {
 		req.Name = "debug_tool"
@@ -383,68 +473,46 @@ func (h *APIHandler) debugTool(w http.ResponseWriter, r *http.Request) {
 		valMap["source"] = req.SourceName
 	}
 
-	toolCfg, err := server.UnmarshalYAMLToolConfig(r.Context(), req.Name, valMap)
+	toolCfg, err := server.UnmarshalYAMLToolConfig(ctx, req.Name, valMap)
 	if err != nil {
-		render.Status(r, http.StatusBadRequest)
-		render.JSON(w, r, map[string]any{"ok": false, "error": err.Error()})
-		return
+		return nil, err
 	}
 
-	execCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	execCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
 	var src sources.Source
 	if req.SourceName != "" {
-		src, err = h.openStoredSource(execCtx, t.ID, req.SourceName)
+		src, err = h.openStoredSource(execCtx, tenantID, req.SourceName)
 		if err != nil {
-			render.Status(r, http.StatusBadRequest)
-			render.JSON(w, r, map[string]any{"ok": false, "error": err.Error()})
-			return
+			return nil, err
 		}
 		defer func() { _ = runtime.CloseSource(src) }()
 	}
 
 	tool, err := toolCfg.Initialize(execCtx)
 	if err != nil {
-		render.Status(r, http.StatusBadRequest)
-		render.JSON(w, r, map[string]any{"ok": false, "error": err.Error()})
-		return
+		return nil, err
 	}
 	if err := tool.ValidateSource(src); err != nil {
-		render.Status(r, http.StatusBadRequest)
-		render.JSON(w, r, map[string]any{"ok": false, "error": err.Error()})
-		return
+		return nil, err
 	}
 	toolParams, err := tool.GetParameters(src)
 	if err != nil {
-		render.Status(r, http.StatusBadRequest)
-		render.JSON(w, r, map[string]any{"ok": false, "error": err.Error()})
-		return
+		return nil, err
 	}
-	parsedParams, err := parameters.ParseParams(toolParams, req.Arguments, nil)
+	parsedParams, err := parameters.ParseParams(toolParams, arguments, nil)
 	if err != nil {
-		render.Status(r, http.StatusBadRequest)
-		render.JSON(w, r, map[string]any{"ok": false, "error": err.Error()})
-		return
+		return nil, err
 	}
 
 	start := time.Now()
 	result, tbErr := tool.Invoke(execCtx, src, parsedParams, tools.AccessToken(""))
 	durationMs := time.Since(start).Milliseconds()
 	if tbErr != nil {
-		render.Status(r, http.StatusBadRequest)
-		render.JSON(w, r, map[string]any{
-			"ok":         false,
-			"error":      tbErr.Error(),
-			"durationMs": durationMs,
-		})
-		return
+		return nil, tbErr
 	}
-	render.JSON(w, r, map[string]any{
-		"ok":         true,
-		"result":     result,
-		"durationMs": durationMs,
-	})
+	return object{"ok": true, "result": result, "durationMs": durationMs}, nil
 }
 
 func (h *APIHandler) playgroundEndpoint(w http.ResponseWriter, r *http.Request) {
@@ -547,7 +615,7 @@ func (h *APIHandler) upsertTool(w http.ResponseWriter, r *http.Request) {
 		valMap["authRequired"] = req.AuthRequired
 	}
 	if req.UIResourceName != "" {
-		valMap["ui"] = map[string]any{"resource": req.UIResourceName}
+		valMap["ui"] = studioconfig.ToolUI(valMap, req.UIResourceName)
 	}
 	if _, err := server.UnmarshalYAMLToolConfig(r.Context(), req.Name, valMap); err != nil {
 		writeError(w, r, http.StatusBadRequest, fmt.Sprintf("invalid tool config: %v", err))
@@ -564,15 +632,17 @@ func (h *APIHandler) upsertTool(w http.ResponseWriter, r *http.Request) {
 		enabled = *req.Enabled
 	}
 
-	saved, err := h.Store.UpsertTool(r.Context(), t.ID, store.Tool{
-		Name:             req.Name,
-		Type:             req.Type,
-		SourceName:       req.SourceName,
-		Description:      req.Description,
-		ConfigJSON:       string(cfgBytes),
-		AuthRequiredJSON: string(authBytes),
-		UIResourceName:   req.UIResourceName,
-		Enabled:          enabled,
+	saved, err := saveRow(r, h.Store, t.ID, "tool", strings.TrimSpace(req.Name), func(tx *store.Store) (store.Tool, error) {
+		return tx.UpsertTool(r.Context(), t.ID, store.Tool{
+			Name:             req.Name,
+			Type:             req.Type,
+			SourceName:       req.SourceName,
+			Description:      req.Description,
+			ConfigJSON:       string(cfgBytes),
+			AuthRequiredJSON: string(authBytes),
+			UIResourceName:   req.UIResourceName,
+			Enabled:          enabled,
+		})
 	})
 	if err != nil {
 		writeStoreErr(w, r, err)
@@ -657,49 +727,6 @@ func (h *APIHandler) upsertApp(w http.ResponseWriter, r *http.Request) {
 	render.JSON(w, r, saved)
 }
 
-func (h *APIHandler) previewApp(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.resolveTenant(w, r); !ok {
-		return
-	}
-	var req struct {
-		Name    string         `json:"name"`
-		URI     string         `json:"uri"`
-		Type    string         `json:"type"`
-		Content string         `json:"content"`
-		Config  map[string]any `json:"config"`
-		CSP     map[string]any `json:"csp"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, r, http.StatusBadRequest, err.Error())
-		return
-	}
-	candidate := store.App{
-		Name:       req.Name,
-		URI:        req.URI,
-		Type:       req.Type,
-		Content:    req.Content,
-		ConfigJSON: marshalOrDefault(req.Config, "{}"),
-		CSPJSON:    marshalOrDefault(req.CSP, "{}"),
-		Enabled:    true,
-	}
-	rc, err := apps.BuildResourceConfig(candidate)
-	if err != nil {
-		writeError(w, r, http.StatusBadRequest, err.Error())
-		return
-	}
-	res, err := rc.Initialize(r.Context())
-	if err != nil {
-		writeError(w, r, http.StatusBadRequest, err.Error())
-		return
-	}
-	html, err := res.Read(r.Context(), nil)
-	if err != nil {
-		writeError(w, r, http.StatusBadRequest, err.Error())
-		return
-	}
-	render.JSON(w, r, map[string]any{"html": html})
-}
-
 func (h *APIHandler) deleteApp(w http.ResponseWriter, r *http.Request) {
 	t, ok := h.resolveTenant(w, r)
 	if !ok {
@@ -748,15 +775,17 @@ func (h *APIHandler) upsertEndpoint(w http.ResponseWriter, r *http.Request) {
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
-	saved, err := h.Store.UpsertEndpoint(r.Context(), t.ID, store.Endpoint{
-		Slug:              req.Slug,
-		Name:              req.Name,
-		Description:       req.Description,
-		ToolNamesJSON:     marshalOrDefault(req.ToolNames, "[]"),
-		PrebuiltToolsJSON: marshalOrDefault(req.PrebuiltTools, "[]"),
-		AppNamesJSON:      marshalOrDefault(req.AppNames, "[]"),
-		AuthMode:          req.AuthMode,
-		Enabled:           enabled,
+	saved, err := saveRow(r, h.Store, t.ID, "endpoint", strings.TrimSpace(req.Slug), func(tx *store.Store) (store.Endpoint, error) {
+		return tx.UpsertEndpoint(r.Context(), t.ID, store.Endpoint{
+			Slug:              req.Slug,
+			Name:              req.Name,
+			Description:       req.Description,
+			ToolNamesJSON:     marshalOrDefault(req.ToolNames, "[]"),
+			PrebuiltToolsJSON: marshalOrDefault(req.PrebuiltTools, "[]"),
+			AppNamesJSON:      marshalOrDefault(req.AppNames, "[]"),
+			AuthMode:          req.AuthMode,
+			Enabled:           enabled,
+		})
 	})
 	if err != nil {
 		writeStoreErr(w, r, err)
@@ -844,13 +873,18 @@ func (h *APIHandler) publishTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Message string `json:"message"`
+		BaseRevision string `json:"baseRevision"`
+		Message      string `json:"message"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
 	snap, err := h.Store.BuildTenantSnapshot(r.Context(), t.ID)
 	if err != nil {
 		writeStoreErr(w, r, err)
+		return
+	}
+	if req.BaseRevision != "" && req.BaseRevision != studioconfig.Revision(snap) {
+		writeError(w, r, 409, studioconfig.ErrStale.Error())
 		return
 	}
 	dep, err := h.publishSnapshot(r.Context(), t.ID, snap, req.Message)
@@ -981,17 +1015,71 @@ func (h *APIHandler) exportYAML(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(yamlBytes)
 }
 
+// readImport accepts the original raw YAML API and bounded multipart uploads.
+func readImport(w http.ResponseWriter, r *http.Request) ([]byte, map[string]string, error) {
+	const maxYAML = 2 << 20
+	if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/") {
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxYAML))
+		return raw, nil, err
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 10<<20)
+	reader, err := r.MultipartReader()
+	if err != nil {
+		return nil, nil, err
+	}
+	var raw []byte
+	files := make(map[string]string)
+	for {
+		part, err := reader.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		data, err := io.ReadAll(io.LimitReader(part, maxYAML+1))
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(data) > maxYAML || !utf8.Valid(data) {
+			return nil, nil, fmt.Errorf("each YAML or HTML file must be UTF-8 and at most 2 MiB")
+		}
+		switch part.FormName() {
+		case "yaml":
+			if raw != nil {
+				return nil, nil, fmt.Errorf("duplicate YAML payload")
+			}
+			raw = data
+		case "html":
+			name := part.FileName()
+			if ext := strings.ToLower(path.Ext(name)); ext != ".html" && ext != ".htm" {
+				return nil, nil, fmt.Errorf("expected an HTML attachment")
+			}
+			if _, exists := files[name]; exists {
+				return nil, nil, fmt.Errorf("duplicate HTML filename %q", name)
+			}
+			files[name] = string(data)
+		default:
+			return nil, nil, fmt.Errorf("unexpected import field %q", part.FormName())
+		}
+	}
+	if len(raw) == 0 {
+		return nil, nil, fmt.Errorf("missing YAML payload")
+	}
+	return raw, files, nil
+}
+
 func (h *APIHandler) importYAML(w http.ResponseWriter, r *http.Request) {
 	t, ok := h.resolveTenant(w, r)
 	if !ok {
 		return
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 2*1024*1024))
+	raw, files, err := readImport(w, r)
 	if err != nil {
 		writeError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	summary, err := studioconfig.ImportTenantYAML(r.Context(), h.Store, h.Cipher, t.ID, raw)
+	summary, err := studioconfig.ImportTenantYAMLWithFiles(r.Context(), h.Store, h.Cipher, t.ID, raw, files, r.URL.Query().Get("preview") == "true")
 	if err != nil {
 		writeError(w, r, http.StatusBadRequest, err.Error())
 		return
@@ -1012,11 +1100,130 @@ func (h *APIHandler) listAuditLogs(w http.ResponseWriter, r *http.Request) {
 	render.JSON(w, r, map[string]any{"items": items})
 }
 
+func (h *APIHandler) getAgentGuide(w http.ResponseWriter, r *http.Request) {
+	t, ok := h.resolveTenant(w, r)
+	if !ok {
+		return
+	}
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	host := r.Host
+	if host == "" {
+		host = "127.0.0.1:8080"
+	}
+	origin := fmt.Sprintf("%s://%s", scheme, host)
+	base := fmt.Sprintf("%s/api/v1/tenants/%s", origin, t.Slug)
+
+	sources, _ := h.Store.ListSources(r.Context(), t.ID)
+	tools, _ := h.Store.ListTools(r.Context(), t.ID)
+	appsList, _ := h.Store.ListApps(r.Context(), t.ID)
+	endpoints, _ := h.Store.ListEndpoints(r.Context(), t.ID)
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Database MCP Studio — API Guide for Agents & Developers\n\n")
+	fmt.Fprintf(&b, "- **Studio Origin**: `%s`\n", origin)
+	fmt.Fprintf(&b, "- **Workspace (Tenant)**: `%s` (%s)\n", t.Slug, t.Name)
+	fmt.Fprintf(&b, "- **Workspace API Base**: `%s`\n", base)
+	if h.AdminToken != "" {
+		fmt.Fprintf(&b, "- **Authentication**: Required — pass `Authorization: Bearer <TOOLBOX_STUDIO_ADMIN_TOKEN>`\n")
+	} else {
+		fmt.Fprintf(&b, "- **Authentication**: None required on this local Studio instance\n")
+	}
+
+	fmt.Fprintf(&b, "\n## Current Workspace Inventory\n\n")
+	if len(sources) == 0 {
+		fmt.Fprintf(&b, "- **Sources**: (none yet)\n")
+	} else {
+		fmt.Fprintf(&b, "- **Sources (%d)**: ", len(sources))
+		for i, s := range sources {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			fmt.Fprintf(&b, "`%s` (%s)", s.Name, s.Type)
+		}
+		b.WriteString("\n")
+	}
+	fmt.Fprintf(&b, "- **Tools**: %d | **MCP-App Resources**: %d | **Endpoints**: %d\n", len(tools), len(appsList), len(endpoints))
+
+	fmt.Fprintf(&b, "\n## Standard Workflow\n\n")
+	fmt.Fprintf(&b, "1. Discover supported source/tool schemas: `GET %s/api/v1/meta/schemas`\n", origin)
+	fmt.Fprintf(&b, "2. List or create data sources: `GET %s/sources`, `POST %s/sources`, `POST %s/sources/{name}/test`\n", base, base, base)
+	fmt.Fprintf(&b, "3. Introspect live DB tables & columns: `GET %s/sources/{name}/schema`\n", base)
+	fmt.Fprintf(&b, "4. Create/update parameterized tools: `POST %s/tools`\n", base)
+	fmt.Fprintf(&b, "5. Live-test any tool before publishing: `POST %s/tools/debug`\n", base)
+	fmt.Fprintf(&b, "6. Upload self-contained HTML MCP-App (no path needed): `POST %s/apps`\n", base)
+	fmt.Fprintf(&b, "7. Group tools & apps into an MCP endpoint: `POST %s/endpoints`\n", base)
+	fmt.Fprintf(&b, "8. Publish workspace changes live: `POST %s/publish`\n", base)
+
+	fmt.Fprintf(&b, "\n## REST API Reference\n\n")
+	fmt.Fprintf(&b, "| Method | Endpoint | Purpose |\n")
+	fmt.Fprintf(&b, "| --- | --- | --- |\n")
+	fmt.Fprintf(&b, "| GET | `/api/v1/meta/schemas` | Supported source/tool types and field schemas |\n")
+	fmt.Fprintf(&b, "| GET | `/api/v1/tenants/%s/sources` | List configured data sources (secrets redacted) |\n", t.Slug)
+	fmt.Fprintf(&b, "| POST | `/api/v1/tenants/%s/sources` | Create or update a data source |\n", t.Slug)
+	fmt.Fprintf(&b, "| POST | `/api/v1/tenants/%s/sources/{name}/test` | Test connectivity for a saved source |\n", t.Slug)
+	fmt.Fprintf(&b, "| GET | `/api/v1/tenants/%s/sources/{name}/schema` | Introspect database tables and columns |\n", t.Slug)
+	fmt.Fprintf(&b, "| GET | `/api/v1/tenants/%s/tools` | List custom tools |\n", t.Slug)
+	fmt.Fprintf(&b, "| POST | `/api/v1/tenants/%s/tools` | Create or update a parameterized tool |\n", t.Slug)
+	fmt.Fprintf(&b, "| POST | `/api/v1/tenants/%s/tools/debug` | Execute tool live with test arguments |\n", t.Slug)
+	fmt.Fprintf(&b, "| GET | `/api/v1/tenants/%s/apps` | List MCP-App resources |\n", t.Slug)
+	fmt.Fprintf(&b, "| POST | `/api/v1/tenants/%s/apps` | Create/update self-contained HTML MCP-App directly via JSON |\n", t.Slug)
+	fmt.Fprintf(&b, "| GET | `/api/v1/tenants/%s/endpoints` | List MCP endpoints |\n", t.Slug)
+	fmt.Fprintf(&b, "| POST | `/api/v1/tenants/%s/endpoints` | Create or update MCP endpoint (`toolNames`, `appNames`, `authMode`) |\n", t.Slug)
+	fmt.Fprintf(&b, "| POST | `/api/v1/tenants/%s/endpoints/{slug}/tokens` | Issue Bearer token for token-protected endpoint |\n", t.Slug)
+	fmt.Fprintf(&b, "| GET | `/api/v1/tenants/%s/draft` | Export full YAML draft and `revision` |\n", t.Slug)
+	fmt.Fprintf(&b, "| POST | `/api/v1/tenants/%s/draft?preview=false` | Validate & merge/replace YAML (`path` omitted defaults to `./ui/<name>.html`) |\n", t.Slug)
+	fmt.Fprintf(&b, "| POST | `/api/v1/tenants/%s/publish` | Validate and hot-publish workspace to `/mcp/%s/{slug}` |\n", t.Slug, t.Slug)
+
+	fmt.Fprintf(&b, "\n## Payload Examples\n\n")
+	fmt.Fprintf(&b, "### 1. Create a Parameterized Tool (`POST /tools`)\n\n```json\n")
+	fmt.Fprintf(&b, `{
+  "name": "orders_by_category",
+  "type": "sqlite-sql",
+  "sourceName": "sales_db",
+  "description": "Query recent orders filtered by category. Call when user asks for category order details.",
+  "uiResourceName": "sales_dashboard",
+  "config": {
+    "statement": "SELECT id, customer, amount, created_at FROM orders WHERE category = ?1 ORDER BY id DESC LIMIT ?2",
+    "parameters": [
+      { "name": "category", "type": "string", "description": "Category name" },
+      { "name": "limit", "type": "integer", "description": "Max rows", "default": 20 }
+    ]
+  },
+  "enabled": true
+}`)
+	fmt.Fprintf(&b, "\n```\n\n### 2. Upload Self-Contained HTML MCP-App (`POST /apps`)\n\n```json\n")
+	fmt.Fprintf(&b, `{
+  "name": "sales_dashboard",
+  "type": "html",
+  "mimeType": "text/html;profile=mcp-app",
+  "content": "<!doctype html><html>...</html>",
+  "enabled": true
+}`)
+	fmt.Fprintf(&b, "\n```\n\n### 3. Bind Tools & Apps to Endpoint and Publish (`POST /endpoints` + `POST /publish`)\n\n```json\n")
+	fmt.Fprintf(&b, `{
+  "slug": "analytics",
+  "name": "Analytics MCP",
+  "description": "Sales analytics tools and interactive UI",
+  "toolNames": ["orders_by_category"],
+  "appNames": ["sales_dashboard"],
+  "authMode": "public",
+  "enabled": true
+}`)
+	fmt.Fprintf(&b, "\n```\n")
+
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, b.String())
+}
+
 func writeStoreErr(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, r, http.StatusNotFound, err.Error())
-	case errors.Is(err, store.ErrConflict):
+	case errors.Is(err, store.ErrConflict), errors.Is(err, studioconfig.ErrStale):
 		writeError(w, r, http.StatusConflict, err.Error())
 	case errors.Is(err, store.ErrInvalid):
 		writeError(w, r, http.StatusBadRequest, err.Error())

@@ -160,24 +160,34 @@ func NewServer(ctx context.Context, cfg ServerConfig, logger log.Logger, inst *t
 		logger,
 		inst,
 	)
+	// A disabled server may listen on all interfaces. Show a loopback example
+	// rather than constructing an agent URL from the browser's Host header.
+	agentHost := cfg.Address
+	if !net.ParseIP(agentHost).IsLoopback() {
+		agentHost = "127.0.0.1"
+	}
 	apiHandler := &router.APIHandler{
-		AdminToken:      cfg.AdminToken,
-		Store:           st,
-		Cipher:          cipher,
-		RuntimeMgr:      rtMgr,
-		Logger:          logger,
-		Instrumentation: inst,
+		AgentEnabled:     cfg.AdminToken != "" || net.ParseIP(cfg.Address).IsLoopback(),
+		ManagementTenant: managementTenant,
+		ManagementURL:    "http://" + net.JoinHostPort(agentHost, strconv.Itoa(cfg.Port)) + router.ManagementPath,
+		AdminToken:       cfg.AdminToken,
+		Store:            st,
+		Cipher:           cipher,
+		RuntimeMgr:       rtMgr,
+		Logger:           logger,
+		Instrumentation:  inst,
 	}
 
 	if managementToken != "" {
-		r.Method(http.MethodPost, "/management/mcp", router.ManagementMCP(st, managementTenant, managementToken))
-		r.Get("/management/mcp", func(w http.ResponseWriter, r *http.Request) {
+		r.Method(http.MethodPost, router.ManagementPath, router.ManagementMCP(st, managementTenant, managementToken))
+		r.Get(router.ManagementPath, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Allow", "POST")
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		})
 	} else {
-		r.HandleFunc("/management/mcp", http.NotFound)
+		r.HandleFunc(router.ManagementPath, http.NotFound)
 	}
+	apiHandler.RegisterAgents(r)
 	r.Mount("/mcp", mcpHandler.Router())
 	r.Mount("/api/v1", apiHandler.Router())
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {

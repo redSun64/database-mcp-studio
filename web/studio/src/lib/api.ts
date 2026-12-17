@@ -29,7 +29,7 @@ export function setAdminToken(token: string) {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
-  if (!headers.has("Content-Type") && init?.body) {
+  if (!headers.has("Content-Type") && init?.body && !(init.body instanceof FormData)) {
     headers.set("Content-Type", "application/json");
   }
   const token = getAdminToken();
@@ -58,6 +58,22 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  draft: (tenant: string) => request<{ revision: string; yaml: string }>(`/tenants/${tenant}/draft`),
+  editDraft: (tenant: string, body: FormData, preview: boolean) =>
+    request<{ revision: string; changes: { action: string; kind: string; name: string }[] }>(
+      `/tenants/${tenant}/draft?preview=${preview}`,
+      { method: "POST", body },
+    ),
+  agents: (tenant: string) =>
+    request<{ id: string; name: string; testSource: string }[]>(`/tenants/${tenant}/agents`),
+  issueAgent: (tenant: string, name: string, testSource: string) =>
+    request<{ token: string }>(`/tenants/${tenant}/agents`, {
+      method: "POST",
+      body: JSON.stringify({ name, testSource }),
+    }),
+  revokeAgent: (tenant: string, id: string) =>
+    request<void>(`/tenants/${tenant}/agents/${id}`, { method: "DELETE" }),
+
   getSchemas: () =>
     request<{
       sources: TypeDescriptor[];
@@ -71,20 +87,24 @@ export const api = {
 
   listSources: (tenant: string) =>
     request<{ items: SourceItem[] }>(`/tenants/${tenant}/sources`).then((r) => r.items),
-  testSource: (
-    tenant: string,
-    body: { name: string; type: string; config: Record<string, unknown> }
-  ) =>
-    request<{ ok: boolean; error?: string }>(`/tenants/${tenant}/sources/test`, {
+  testSource: (tenant: string, body: { name: string; type: string; config: Record<string, unknown> }) =>
+    request<{ ok: boolean; latencyMs?: number; error?: string }>(`/tenants/${tenant}/sources/test`, {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  testStoredSource: (tenant: string, name: string) =>
+    request<{ ok: boolean; latencyMs?: number; error?: string }>(
+      `/tenants/${tenant}/sources/${encodeURIComponent(name)}/test`,
+      { method: "POST" },
+    ),
   upsertSource: (
     tenant: string,
-    body: { name: string; type: string; config: Record<string, unknown>; enabled?: boolean }
+    version: string,
+    body: { name: string; type: string; config: Record<string, unknown>; enabled?: boolean },
   ) =>
     request<SourceItem>(`/tenants/${tenant}/sources`, {
       method: "POST",
+      headers: { "X-Studio-Version": version },
       body: JSON.stringify(body),
     }),
   deleteSource: (tenant: string, name: string) =>
@@ -93,13 +113,13 @@ export const api = {
     }),
   getSourceSchema: (tenant: string, name: string) =>
     request<{ source: string; supported: boolean; tables: TableSchema[] }>(
-      `/tenants/${tenant}/sources/${encodeURIComponent(name)}/schema`
+      `/tenants/${tenant}/sources/${encodeURIComponent(name)}/schema`,
     ),
 
-  listTools: (tenant: string) =>
-    request<{ items: ToolItem[] }>(`/tenants/${tenant}/tools`).then((r) => r.items),
+  listTools: (tenant: string) => request<{ items: ToolItem[] }>(`/tenants/${tenant}/tools`).then((r) => r.items),
   upsertTool: (
     tenant: string,
+    version: string,
     body: {
       name: string;
       type: string;
@@ -109,10 +129,11 @@ export const api = {
       authRequired?: string[];
       uiResourceName?: string;
       enabled?: boolean;
-    }
+    },
   ) =>
     request<ToolItem>(`/tenants/${tenant}/tools`, {
       method: "POST",
+      headers: { "X-Studio-Version": version },
       body: JSON.stringify(body),
     }),
   debugTool: (
@@ -124,52 +145,18 @@ export const api = {
       description?: string;
       config: Record<string, unknown>;
       arguments?: Record<string, unknown>;
-    }
+    },
   ) =>
     request<{ ok: boolean; result?: unknown; error?: string; durationMs: number }>(
       `/tenants/${tenant}/tools/debug`,
-      { method: "POST", body: JSON.stringify(body) }
+      { method: "POST", body: JSON.stringify(body) },
     ),
   deleteTool: (tenant: string, name: string) =>
     request<void>(`/tenants/${tenant}/tools/${encodeURIComponent(name)}`, {
       method: "DELETE",
     }),
 
-  listApps: (tenant: string) =>
-    request<{ items: AppItem[] }>(`/tenants/${tenant}/apps`).then((r) => r.items),
-  upsertApp: (
-    tenant: string,
-    body: {
-      name: string;
-      uri?: string;
-      type?: string;
-      mimeType?: string;
-      content: string;
-      config?: Record<string, unknown>;
-      csp?: Record<string, unknown>;
-      prefersBorder?: boolean;
-      enabled?: boolean;
-    }
-  ) =>
-    request<AppItem>(`/tenants/${tenant}/apps`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
-  previewApp: (
-    tenant: string,
-    body: {
-      name: string;
-      uri?: string;
-      type: string;
-      content?: string;
-      config?: Record<string, unknown>;
-      csp?: Record<string, unknown>;
-    }
-  ) =>
-    request<{ html: string }>(`/tenants/${tenant}/apps/preview`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
+  listApps: (tenant: string) => request<{ items: AppItem[] }>(`/tenants/${tenant}/apps`).then((r) => r.items),
   deleteApp: (tenant: string, name: string) =>
     request<void>(`/tenants/${tenant}/apps/${encodeURIComponent(name)}`, {
       method: "DELETE",
@@ -179,6 +166,7 @@ export const api = {
     request<{ items: EndpointItem[] }>(`/tenants/${tenant}/endpoints`).then((r) => r.items),
   upsertEndpoint: (
     tenant: string,
+    version: string,
     body: {
       slug: string;
       name: string;
@@ -188,10 +176,11 @@ export const api = {
       appNames: string[];
       authMode: "token" | "none";
       enabled?: boolean;
-    }
+    },
   ) =>
     request<EndpointItem>(`/tenants/${tenant}/endpoints`, {
       method: "POST",
+      headers: { "X-Studio-Version": version },
       body: JSON.stringify(body),
     }),
   deleteEndpoint: (tenant: string, slug: string) =>
@@ -205,23 +194,21 @@ export const api = {
     }),
 
   listTokens: (tenant: string, slug: string) =>
-    request<{ items: EndpointTokenMeta[] }>(
-      `/tenants/${tenant}/endpoints/${slug}/tokens`
-    ).then((r) => r.items),
+    request<{ items: EndpointTokenMeta[] }>(`/tenants/${tenant}/endpoints/${slug}/tokens`).then((r) => r.items),
   createToken: (tenant: string, slug: string, name: string) =>
-    request<{ token: string; metadata: EndpointTokenMeta }>(
-      `/tenants/${tenant}/endpoints/${slug}/tokens`,
-      { method: "POST", body: JSON.stringify({ name }) }
-    ),
+    request<{ token: string; metadata: EndpointTokenMeta }>(`/tenants/${tenant}/endpoints/${slug}/tokens`, {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
   revokeToken: (tenant: string, slug: string, tokenId: string) =>
     request<void>(`/tenants/${tenant}/endpoints/${slug}/tokens/${tokenId}`, {
       method: "DELETE",
     }),
 
-  publish: (tenant: string, message?: string) =>
+  publish: (tenant: string, baseRevision: string, message?: string) =>
     request<DeploymentItem>(`/tenants/${tenant}/publish`, {
       method: "POST",
-      body: JSON.stringify({ message: message ?? "" }),
+      body: JSON.stringify({ baseRevision, message: message ?? "" }),
     }),
   rollback: (tenant: string, version: number) =>
     request<DeploymentItem>(`/tenants/${tenant}/rollback`, {
@@ -229,33 +216,7 @@ export const api = {
       body: JSON.stringify({ version }),
     }),
   listDeployments: (tenant: string) =>
-    request<{ items: DeploymentItem[] }>(`/tenants/${tenant}/deployments`).then(
-      (r) => r.items
-    ),
-  exportYAML: async (tenant: string): Promise<string> => {
-    const headers = new Headers();
-    const token = getAdminToken();
-    if (token) headers.set("Authorization", `Bearer ${token}`);
-    const resp = await fetch(`/api/v1/tenants/${tenant}/export-yaml`, { headers });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    return resp.text();
-  },
-  importYAML: async (
-    tenant: string,
-    yamlText: string
-  ): Promise<{ sources: number; tools: number; apps: number; endpoints: number }> => {
-    const headers = new Headers({ "Content-Type": "application/yaml" });
-    const token = getAdminToken();
-    if (token) headers.set("Authorization", `Bearer ${token}`);
-    const resp = await fetch(`/api/v1/tenants/${tenant}/import-yaml`, {
-      method: "POST",
-      headers,
-      body: yamlText,
-    });
-    const data = await resp.json();
-    if (!resp.ok) throw new Error(data?.error || `HTTP ${resp.status}`);
-    return data;
-  },
+    request<{ items: DeploymentItem[] }>(`/tenants/${tenant}/deployments`).then((r) => r.items),
   listAuditLogs: (tenant: string) =>
     request<{ items: AuditLogItem[] }>(`/tenants/${tenant}/audit-logs`).then((r) => r.items),
 };

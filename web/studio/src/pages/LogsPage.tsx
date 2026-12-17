@@ -1,8 +1,10 @@
 import { msg, locale } from "@/lib/i18n";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
+import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import { Filter, matches } from "@/components/Filter";
 import { Choice } from "@/components/Choice";
 import { Facet, pageOf, Pagination, SortHead, useListView } from "@/components/ListControls";
@@ -21,11 +23,73 @@ export function LogsPage({ tenant }: { tenant: string }) {
     (!view.status || l.status !== "ok") && (!view.field || l.endpointSlug === view.field) &&
     (!view.hours || Date.parse(l.createdAt) >= since));
   filtered.sort((a, b) => (view.descending ? -1 : 1) * (view.sort === "duration" ? a.durationMs - b.durationMs : Date.parse(a.createdAt) - Date.parse(b.createdAt)));
+
+  const toolStats = useMemo(() => {
+    const map = new Map<string, { name: string; calls: number; totalMs: number }>();
+    for (const row of rows) {
+      const key = row.targetId || row.action;
+      const entry = map.get(key) ?? { name: key, calls: 0, totalMs: 0 };
+      entry.calls += 1;
+      entry.totalMs += row.durationMs;
+      map.set(key, entry);
+    }
+    return [...map.values()]
+      .sort((a, b) => b.calls - a.calls)
+      .slice(0, 8)
+      .map(item => ({
+        name: item.name.length > 18 ? item.name.slice(0, 16) + "…" : item.name,
+        calls: item.calls,
+        avgMs: Math.round(item.totalMs / item.calls),
+      }));
+  }, [rows]);
+
   return <section className="directory">
     <div className="page-heading">
       <div><h1>{msg("调用日志与审计")}<small aria-live="polite">{filtered.length}</small></h1><p className="text-xs text-muted-foreground">{msg("最近 100 条记录内筛选 · 点击动作查看详情")}</p></div>
       <Button variant="outline" disabled={logs.isFetching} onClick={() => logs.refetch()}><RefreshCw className={logs.isFetching ? "animate-spin" : ""} />{msg("刷新")}</Button>
     </div>
+    {toolStats.length > 0 && (
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <Card className="gap-2 p-4">
+          <div>
+            <h2 className="text-sm font-semibold">{msg("高频调用分布")}</h2>
+            <p className="text-xs text-muted-foreground">{msg("识别高频工具与核心操作负载")}</p>
+          </div>
+          <div className="h-48 w-full text-xs">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={toolStats} margin={{ top: 8, right: 12, left: -18, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
+                <XAxis dataKey="name" tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={false} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={false} />
+                <Tooltip contentStyle={{ background: "var(--popover)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12, color: "var(--foreground)" }} />
+                <Bar dataKey="calls" name={msg("调用次数")} fill="var(--primary)" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </Card>
+        <Card className="gap-2 p-4">
+          <div>
+            <h2 className="text-sm font-semibold">{msg("平均耗时对比 (ms)")}</h2>
+            <p className="text-xs text-muted-foreground">{msg("基于审计耗时聚合统计")}</p>
+          </div>
+          <div className="h-48 w-full text-xs">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={toolStats} margin={{ top: 8, right: 12, left: -18, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
+                <XAxis dataKey="name" tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={false} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={false} />
+                <Tooltip contentStyle={{ background: "var(--popover)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12, color: "var(--foreground)" }} />
+                <Bar dataKey="avgMs" name={msg("平均耗时 (ms)")} radius={[4, 4, 0, 0]}>
+                  {toolStats.map((entry, idx) => (
+                    <Cell key={idx} fill={entry.avgMs > 100 ? "#f59e0b" : "#10b981"} />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </Card>
+      </div>
+    )}
     <div className="directory-tools">
       <Filter value={view.query} change={query => update({ query })} label={msg("搜索动作、端点、目标或调用方")} empty={false} />
       <Facet label={msg("端点")} value={view.field} values={rows.map(l => l.endpointSlug)} change={field => update({ field })} />

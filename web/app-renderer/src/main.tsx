@@ -2,232 +2,153 @@ import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { useApp } from "@modelcontextprotocol/ext-apps/react";
 import type { AppComponentSpec, AppTemplateConfig } from "@toolbox-studio/shared";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Line,
+  LineChart,
+  Pie,
+  PieChart,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  ChartContainer,
+  ChartLegend,
+  ChartLegendContent,
+  ChartTooltip,
+  ChartTooltipContent,
+  type ChartConfig,
+} from "@/components/ui/chart";
+import { Input } from "@/components/ui/input";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { chartData, extractRows, parseToolResultPayload, pieSlices, type Row } from "./template";
+import "./renderer.css";
 
 const Chinese = createContext(false);
+const SERIES_COLORS = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)", "var(--chart-5)"];
 
 function readEmbeddedConfig(): AppTemplateConfig {
   const el = document.getElementById("toolbox-app-config");
   if (el?.textContent) {
-    try {
-      return JSON.parse(el.textContent) as AppTemplateConfig;
-    } catch {
-      // ignore invalid inline JSON
-    }
+    try { return JSON.parse(el.textContent) as AppTemplateConfig; } catch { /* invalid inline JSON */ }
   }
-  return {
-    title: "Toolbox Studio MCP App",
-    components: [{ id: "default-table", type: "table", title: undefined }],
-  };
+  return { title: "Toolbox Studio MCP App", components: [{ id: "default-table", type: "table" }] };
 }
 
-function extractRows(data: unknown, path?: string): Record<string, unknown>[] {
-  let cur: unknown = data;
-  if (path) {
-    for (const part of path.split(".")) {
-      if (cur && typeof cur === "object" && part in (cur as Record<string, unknown>)) {
-        cur = (cur as Record<string, unknown>)[part];
-      } else {
-        cur = undefined;
-        break;
-      }
-    }
+function formatValue(value: unknown, chinese: boolean) {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return new Intl.NumberFormat(chinese ? "zh-CN" : "en-US", { maximumFractionDigits: 2 }).format(value);
   }
-  if (Array.isArray(cur)) {
-    return cur.map((r) => (r && typeof r === "object" ? (r as Record<string, unknown>) : { value: r }));
-  }
-  if (cur && typeof cur === "object") {
-    return [cur as Record<string, unknown>];
-  }
-  if (cur !== undefined && cur !== null) {
-    return [{ value: cur }];
-  }
-  return [];
+  return value === null || value === undefined ? "—" : String(value);
 }
 
-function parseToolResultPayload(params: unknown): unknown {
-  if (!params || typeof params !== "object") return params;
-  const p = params as {
-    structuredContent?: unknown;
-    content?: Array<{ type?: string; text?: string }>;
-  };
-  if (p.structuredContent !== undefined) return p.structuredContent;
-  if (Array.isArray(p.content)) {
-    const parsedItems: unknown[] = [];
-    for (const item of p.content) {
-      if (item?.type === "text" && typeof item.text === "string") {
-        try {
-          parsedItems.push(JSON.parse(item.text));
-        } catch {
-          parsedItems.push({ text: item.text });
-        }
-      }
-    }
-    return parsedItems.length === 1 ? parsedItems[0] : parsedItems;
-  }
-  return params;
+function compactNumber(value: number) {
+  return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(value);
 }
 
-function MetricCardsView({ spec, rows }: { spec: AppComponentSpec; rows: Record<string, unknown>[] }) {
-  const first = rows[0] ?? {};
-  const metrics: NonNullable<AppComponentSpec["metrics"]> =
-    spec.metrics && spec.metrics.length > 0
-      ? spec.metrics
-      : Object.keys(first)
-          .slice(0, 4)
-          .map((k) => ({ label: k, field: k }));
-
-  return (
-    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12 }}>
-      {metrics.map((m) => (
-        <div
-          key={m.field}
-          style={{
-            border: "1px solid #e2e8f0",
-            borderRadius: 8,
-            padding: 12,
-            background: "#ffffff",
-          }}
-        >
-          <div style={{ fontSize: 11, color: "#64748b", marginBottom: 4 }}>{m.label}</div>
-          <div style={{ fontSize: 20, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
-            {m.prefix ?? ""}
-            {first[m.field] !== undefined ? String(first[m.field]) : "—"}
-            {m.suffix ?? ""}
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function TableView({
-  spec,
-  rows,
-  filter,
-}: {
-  spec: AppComponentSpec;
-  rows: Record<string, unknown>[];
-  filter: string;
-}) {
+function MetricCardsView({ spec, rows }: { spec: AppComponentSpec; rows: Row[] }) {
   const chinese = useContext(Chinese);
-  const cols = useMemo(() => {
-    if (spec.columns && spec.columns.length > 0) return spec.columns;
-    const set = new Set<string>();
-    rows.slice(0, 20).forEach((r) => Object.keys(r).forEach((k) => set.add(k)));
-    return Array.from(set);
-  }, [spec.columns, rows]);
+  const first = rows[0] ?? {};
+  const metrics: NonNullable<AppComponentSpec["metrics"]> = spec.metrics?.length
+    ? spec.metrics : Object.keys(first).slice(0, 4).map(key => ({ label: key, field: key }));
+  if (!rows.length) return <p className="py-4 text-center text-xs text-muted-foreground">{chinese ? "暂无数据" : "No data"}</p>;
+  return <div className="grid grid-cols-[repeat(auto-fit,minmax(130px,1fr))] gap-3">
+    {metrics.map(metric => <Card key={metric.field} className="gap-1 py-3 shadow-none">
+      <CardContent className="space-y-1 px-3">
+        <div className="break-words text-xs text-muted-foreground">{metric.label || metric.field}</div>
+        <div className="break-words text-xl font-semibold tabular-nums">
+          {metric.prefix ?? ""}{formatValue(first[metric.field], chinese)}{metric.suffix ?? ""}
+        </div>
+      </CardContent>
+    </Card>)}
+  </div>;
+}
 
+function TableView({ spec, rows, filter }: { spec: AppComponentSpec; rows: Row[]; filter: string }) {
+  const chinese = useContext(Chinese);
+  const columns = useMemo(() => {
+    if (spec.columns?.length) return spec.columns;
+    const keys = new Set<string>();
+    rows.slice(0, 20).forEach(row => Object.keys(row).forEach(key => keys.add(key)));
+    return Array.from(keys);
+  }, [spec.columns, rows]);
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    if (!q) return rows;
-    return rows.filter((r) => JSON.stringify(r).toLowerCase().includes(q));
+    return q ? rows.filter(row => JSON.stringify(row).toLowerCase().includes(q)) : rows;
   }, [rows, filter]);
-
-  return (
-    <div style={{ overflowX: "auto", border: "1px solid #e2e8f0", borderRadius: 8, background: "#fff" }}>
-      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
-        <thead>
-          <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", textAlign: "left" }}>
-            {cols.map((c) => (
-              <th key={c} style={{ padding: "8px 10px", fontWeight: 600, color: "#475569" }}>
-                {c}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {filtered.length === 0 ? (
-            <tr>
-              <td colSpan={Math.max(cols.length, 1)} style={{ padding: 16, textAlign: "center", color: "#94a3b8" }}>
-                {chinese ? "没有匹配的行" : "No matching rows"}
-              </td>
-            </tr>
-          ) : (
-            filtered.map((r, idx) => (
-              <tr key={idx} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                {cols.map((c) => (
-                  <td key={c} style={{ padding: "7px 10px", fontFamily: "ui-monospace, monospace" }}>
-                    {r[c] === null || r[c] === undefined ? "—" : String(r[c])}
-                  </td>
-                ))}
-              </tr>
-            ))
-          )}
-        </tbody>
-      </table>
-    </div>
-  );
+  return <Table>
+    <TableHeader><TableRow>{columns.map(column => <TableHead key={column}>{column}</TableHead>)}</TableRow></TableHeader>
+    <TableBody>{filtered.length === 0 ? <TableRow><TableCell colSpan={Math.max(columns.length, 1)} className="py-4 text-center text-muted-foreground">{chinese ? "没有匹配的行" : "No matching rows"}</TableCell></TableRow> :
+      filtered.map((row, index) => <TableRow key={index}>{columns.map(column => <TableCell key={column} className="font-mono">{formatValue(row[column], chinese)}</TableCell>)}</TableRow>)}</TableBody>
+  </Table>;
 }
 
-function ChartView({ spec, rows }: { spec: AppComponentSpec; rows: Record<string, unknown>[] }) {
+function ChartView({ spec, rows }: { spec: AppComponentSpec; rows: Row[] }) {
   const chinese = useContext(Chinese);
-  const xKey = spec.xField || Object.keys(rows[0] ?? {})[0] || "x";
-  const yKey = spec.yField || Object.keys(rows[0] ?? {})[1] || "y";
-  const points = rows.slice(0, 24).map((r) => ({
-    label: String(r[xKey] ?? ""),
-    value: Number(r[yKey] ?? 0) || 0,
-  }));
-  const maxVal = Math.max(...points.map((p) => p.value), 1);
-  const w = 520;
-  const h = 180;
-  const pad = 28;
+  const data = chartData(spec, rows);
+  if (!data.labels.length || !data.series.length) return <p className="py-4 text-center text-xs text-muted-foreground">{chinese ? "暂无数据点" : "No data points"}</p>;
+  const series = data.series.map((item, index) => ({ ...item, id: `series_${index}`, color: SERIES_COLORS[index % SERIES_COLORS.length] }));
+  const config: ChartConfig = Object.fromEntries(series.map(item => [item.id, { label: item.key, color: item.color }]));
+  const chartRows = data.labels.map((label, index) => Object.fromEntries([
+    ["__label", label],
+    ...series.map(item => [item.id, item.values[index] ?? 0]),
+  ]));
+  const stacked = spec.stacked && spec.type === "bar_chart" && series.length > 1;
+  return <ChartContainer config={config} className="aspect-auto h-[220px] w-full">
+    {spec.type === "bar_chart" ? <BarChart data={chartRows} margin={{ left: 4, right: 8, top: 8, bottom: 4 }}>
+      <CartesianGrid vertical={false} />
+      <XAxis dataKey="__label" tickLine={false} axisLine={false} tickFormatter={(value: string) => value.slice(0, 10)} />
+      <YAxis tickLine={false} axisLine={false} tickFormatter={(value: number) => compactNumber(value)} />
+      <ChartTooltip content={<ChartTooltipContent />} />
+      {series.length > 1 && <ChartLegend content={<ChartLegendContent />} />}
+      {series.map(item => <Bar key={item.id} dataKey={item.id} fill={`var(--color-${item.id})`} stackId={stacked ? "stack" : undefined} radius={stacked ? 0 : [3, 3, 0, 0]} />)}
+    </BarChart> : <LineChart data={chartRows} margin={{ left: 4, right: 8, top: 8, bottom: 4 }}>
+      <CartesianGrid vertical={false} />
+      <XAxis dataKey="__label" tickLine={false} axisLine={false} tickFormatter={(value: string) => value.slice(0, 10)} />
+      <YAxis tickLine={false} axisLine={false} tickFormatter={(value: number) => compactNumber(value)} />
+      <ChartTooltip content={<ChartTooltipContent />} />
+      {series.length > 1 && <ChartLegend content={<ChartLegendContent />} />}
+      {series.map(item => <Line key={item.id} dataKey={item.id} type="monotone" stroke={`var(--color-${item.id})`} strokeWidth={2.5} dot={data.labels.length <= 16} />)}
+    </LineChart>}
+  </ChartContainer>;
+}
 
-  return (
-    <div style={{ border: "1px solid #e2e8f0", borderRadius: 8, padding: 12, background: "#fff" }}>
-      {spec.title && <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 8 }}>{spec.title}</div>}
-      {points.length === 0 ? (
-        <div style={{ fontSize: 12, color: "#94a3b8" }}>{chinese ? "暂无数据点" : "No data points"}</div>
-      ) : (
-        <svg viewBox={`0 0 ${w} ${h}`} style={{ width: "100%", height: 180 }}>
-          <line x1={pad} y1={h - pad} x2={w - 10} y2={h - pad} stroke="#cbd5e1" />
-          {spec.type === "bar_chart" ? (
-            points.map((pt, i) => {
-              const slot = (w - pad - 20) / points.length;
-              const barW = Math.max(8, slot * 0.65);
-              const barH = ((h - pad * 2) * pt.value) / maxVal;
-              const x = pad + i * slot + (slot - barW) / 2;
-              const y = h - pad - barH;
-              return (
-                <g key={i}>
-                  <rect x={x} y={y} width={barW} height={barH} rx={3} fill="#0f766e" />
-                  <text x={x + barW / 2} y={h - 10} fontSize={10} textAnchor="middle" fill="#64748b">
-                    {pt.label.slice(0, 8)}
-                  </text>
-                </g>
-              );
-            })
-          ) : (
-            <>
-              <polyline
-                fill="none"
-                stroke="#0f766e"
-                strokeWidth={2.5}
-                points={points
-                  .map((pt, i) => {
-                    const x = pad + (i * (w - pad - 20)) / Math.max(points.length - 1, 1);
-                    const y = h - pad - ((h - pad * 2) * pt.value) / maxVal;
-                    return `${x},${y}`;
-                  })
-                  .join(" ")}
-              />
-              {points.map((pt, i) => {
-                const x = pad + (i * (w - pad - 20)) / Math.max(points.length - 1, 1);
-                const y = h - pad - ((h - pad * 2) * pt.value) / maxVal;
-                return (
-                  <g key={i}>
-                    <circle cx={x} cy={y} r={3.5} fill="#0f766e" />
-                    <text x={x} y={h - 10} fontSize={10} textAnchor="middle" fill="#64748b">
-                      {pt.label.slice(0, 8)}
-                    </text>
-                  </g>
-                );
-              })}
-            </>
-          )}
-        </svg>
-      )}
+function PieView({ spec, rows }: { spec: AppComponentSpec; rows: Row[] }) {
+  const chinese = useContext(Chinese);
+  const slices = pieSlices(spec, rows);
+  const total = slices.reduce((sum, slice) => sum + slice.value, 0);
+  if (!total) return <p className="py-4 text-center text-xs text-muted-foreground">{chinese ? "暂无数据点" : "No data points"}</p>;
+  const config: ChartConfig = { value: { label: chinese ? "数值" : "Value", color: SERIES_COLORS[0] } };
+  return <div className="flex flex-wrap items-center gap-4">
+    <ChartContainer config={config} className="mx-auto aspect-square h-[180px] w-[180px] flex-none">
+      <PieChart>
+        <ChartTooltip content={<ChartTooltipContent nameKey="label" />} />
+        <Pie data={slices} dataKey="value" nameKey="label" innerRadius={0} outerRadius="92%">
+          {slices.map((slice, index) => <Cell key={slice.label + index} fill={SERIES_COLORS[index % SERIES_COLORS.length]} />)}
+        </Pie>
+      </PieChart>
+    </ChartContainer>
+    <div className="grid min-w-[150px] flex-1 gap-1.5 text-xs">
+      {slices.map((slice, index) => <div key={slice.label + index} className="flex items-center gap-2">
+        <span className="size-2 shrink-0 rounded-sm" style={{ background: SERIES_COLORS[index % SERIES_COLORS.length] }} />
+        <span className="min-w-0 truncate">{slice.label}</span>
+        <Badge variant="secondary" className="ml-auto tabular-nums">{((slice.value / total) * 100).toFixed(1)}%</Badge>
+      </div>)}
     </div>
-  );
+  </div>;
+}
+
+function ComponentView({ spec, rows, filter }: { spec: AppComponentSpec; rows: Row[]; filter: string }) {
+  if (spec.type === "metric_cards") return <MetricCardsView spec={spec} rows={rows} />;
+  if (spec.type === "pie_chart") return <PieView spec={spec} rows={rows} />;
+  if (spec.type === "bar_chart" || spec.type === "line_chart") return <ChartView spec={spec} rows={rows} />;
+  return <TableView spec={spec} rows={rows} filter={filter} />;
 }
 
 function AppRenderer() {
@@ -242,27 +163,18 @@ function AppRenderer() {
   const { app, isConnected } = useApp({
     appInfo: { name: "ToolboxStudioRenderer", version: "1.0.0" },
     capabilities: {},
-    onAppCreated: (createdApp) => {
-      createdApp.ontoolresult = (result) => {
-        setRawData(parseToolResultPayload(result));
-      };
+    onAppCreated: createdApp => {
+      createdApp.ontoolresult = result => setRawData(parseToolResultPayload(result));
     },
   });
 
-  // Also accept direct postMessage notifications from Studio preview or lightweight hosts.
   useEffect(() => {
-    const onMessage = (ev: MessageEvent) => {
-      const msg = ev.data;
-      if (!msg || typeof msg !== "object") return;
-      if (ev.source === window.parent && msg.method === "studio/language") {
-        setChinese(msg.locale === "zh-CN");
-      }
-      if (msg.method === "ui/notifications/tool-result" && msg.params) {
-        setRawData(parseToolResultPayload(msg.params));
-      }
-      if (msg.method === "studio/update-config" && msg.params) {
-        setConfig(msg.params as AppTemplateConfig);
-      }
+    const onMessage = (event: MessageEvent) => {
+      const message = event.data;
+      if (!message || typeof message !== "object") return;
+      if (event.source === window.parent && message.method === "studio/language") setChinese(message.locale === "zh-CN");
+      if (message.method === "ui/notifications/tool-result" && message.params) setRawData(parseToolResultPayload(message.params));
+      if (message.method === "studio/update-config" && message.params) setConfig(message.params as AppTemplateConfig);
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
@@ -273,80 +185,38 @@ function AppRenderer() {
     setCalling(true);
     try {
       const args = paramName && paramInput.trim() ? { [paramName]: paramInput.trim() } : {};
-      const res = await app.callServerTool({ name: toolName, arguments: args });
-      setRawData(parseToolResultPayload(res));
-    } finally {
-      setCalling(false);
-    }
+      const result = await app.callServerTool({ name: toolName, arguments: args });
+      setRawData(parseToolResultPayload(result));
+    } finally { setCalling(false); }
   };
 
-  return (
-    <div style={{ fontFamily: "system-ui, sans-serif", padding: 16, background: "#f8fafc", minHeight: "100vh", color: "#0f172a" }}>
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 14 }}>
-        <div>
-          <h2 style={{ fontSize: 16, fontWeight: 600, margin: 0 }}>{config.title}</h2>
-          {config.subtitle && <p style={{ fontSize: 12, color: "#64748b", margin: "2px 0 0" }}>{config.subtitle}</p>}
-        </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-          <input
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            placeholder={chinese ? "筛选行…" : "Filter rows…"}
-            style={{ height: 30, borderRadius: 6, border: "1px solid #cbd5e1", padding: "0 8px", fontSize: 12 }}
-          />
-          {config.actions?.map((act) => (
-            <div key={act.toolName} style={{ display: "flex", gap: 4 }}>
-              {act.paramName && (
-                <input
-                  value={paramInput}
-                  onChange={(e) => setParamInput(e.target.value)}
-                  placeholder={act.paramName}
-                  style={{ height: 30, width: 100, borderRadius: 6, border: "1px solid #cbd5e1", padding: "0 8px", fontSize: 12 }}
-                />
-              )}
-              <button
-                onClick={() => handleAction(act.toolName, act.paramName)}
-                disabled={!isConnected || calling}
-                style={{
-                  height: 30,
-                  borderRadius: 6,
-                  border: "none",
-                  background: "#0f766e",
-                  color: "#fff",
-                  padding: "0 10px",
-                  fontSize: 12,
-                  cursor: "pointer",
-                }}
-              >
-                {calling ? (chinese ? "执行中…" : "Running…") : act.label}
-              </button>
-            </div>
-          ))}
-        </div>
+  return <div className="min-h-screen bg-background p-4 text-foreground">
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <h2 className="text-base font-semibold">{config.title}</h2>
+        {config.subtitle && <p className="mt-0.5 text-xs text-muted-foreground">{config.subtitle}</p>}
       </div>
-
-      {rawData === null ? (
-        <div style={{ border: "1px dashed #cbd5e1", borderRadius: 8, padding: 24, textAlign: "center", fontSize: 13, color: "#64748b", background: "#fff" }}>
-          {chinese ? "等待 MCP 工具返回结果…" : "Waiting for MCP tool result…"}
-        </div>
-      ) : (
-        <Chinese.Provider value={chinese}>
-        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          {config.components.map((comp) => {
-            const rows = extractRows(rawData, comp.dataPath ?? config.dataPath);
-            if (comp.type === "metric_cards") {
-              return <MetricCardsView key={comp.id} spec={comp} rows={rows} />;
-            }
-            if (comp.type === "bar_chart" || comp.type === "line_chart") {
-              return <ChartView key={comp.id} spec={comp} rows={rows} />;
-            }
-            return <TableView key={comp.id} spec={comp} rows={rows} filter={filter} />;
-          })}
-        </div>
-        </Chinese.Provider>
-      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <Input className="h-8 w-40 text-xs" value={filter} onChange={event => setFilter(event.target.value)} placeholder={chinese ? "筛选行…" : "Filter rows…"} />
+        {config.actions?.map(action => <div key={action.toolName} className="flex items-center gap-1">
+          {action.paramName && <Input className="h-8 w-28 text-xs" value={paramInput} onChange={event => setParamInput(event.target.value)} placeholder={action.paramName} />}
+          <Button size="sm" onClick={() => void handleAction(action.toolName, action.paramName)} disabled={!isConnected || calling}>
+            {calling ? (chinese ? "执行中…" : "Running…") : action.label}
+          </Button>
+        </div>)}
+      </div>
     </div>
-  );
+    {rawData === null ? <div className="rounded-lg border border-dashed bg-card p-6 text-center text-sm text-muted-foreground">
+      {chinese ? "等待 MCP 工具返回结果…" : "Waiting for MCP tool result…"}
+    </div> : <Chinese.Provider value={chinese}>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">{(config.components ?? []).map(component => <Card key={component.id} className={component.width === "half" ? "min-w-0 shadow-none" : "min-w-0 shadow-none sm:col-span-2"}>
+        {component.title && <CardHeader className="pb-0"><CardTitle className="text-xs">{component.title}</CardTitle></CardHeader>}
+        <CardContent className="min-w-0">
+          <ComponentView spec={component} rows={extractRows(rawData, component.dataPath ?? config.dataPath)} filter={filter} />
+        </CardContent>
+      </Card>)}</div>
+    </Chinese.Provider>}
+  </div>;
 }
 
 createRoot(document.getElementById("root")!).render(<AppRenderer />);

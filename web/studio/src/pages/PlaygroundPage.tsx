@@ -1,7 +1,7 @@
 import { msg, locale } from "@/lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Play, RefreshCw, Terminal } from "lucide-react";
+import { Play, RefreshCw, Rocket, Terminal } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -29,14 +29,37 @@ interface ListedTool {
   _meta?: { ui?: { resourceUri?: string } };
 }
 
-export function PlaygroundPage({ tenant, initialSlug }: { tenant: string; initialSlug: string }) {
+export function PlaygroundPage({
+  tenant,
+  initialSlug,
+  liveEndpoints,
+  onPublish,
+}: {
+  tenant: string;
+  initialSlug: string;
+  liveEndpoints?: Set<string>;
+  onPublish?: () => void;
+}) {
   const [slug, setSlug] = useState(initialSlug);
-  return <Session key={slug} tenant={tenant} slug={slug} setSlug={setSlug} />;
+  return <Session key={slug} tenant={tenant} slug={slug} setSlug={setSlug} liveEndpoints={liveEndpoints} onPublish={onPublish} />;
 }
 
-function Session({ tenant, slug, setSlug }: { tenant: string; slug: string; setSlug: (slug: string) => void }) {
+function Session({
+  tenant,
+  slug,
+  setSlug,
+  liveEndpoints,
+  onPublish,
+}: {
+  tenant: string;
+  slug: string;
+  setSlug: (slug: string) => void;
+  liveEndpoints?: Set<string>;
+  onPublish?: () => void;
+}) {
   const endpoints = useQuery({ queryKey: ["endpoints", tenant], queryFn: () => api.listEndpoints(tenant) });
-  const [loading, setLoading] = useState(!!slug);
+  const unpublished = !!slug && !!liveEndpoints && !liveEndpoints.has(slug);
+  const [loading, setLoading] = useState(!!slug && !unpublished);
   const [selectedTool, setSelectedTool] = useState("");
   const [argsText, setArgsText] = useState("{}");
   const [token, setToken] = useState("");
@@ -52,13 +75,18 @@ function Session({ tenant, slug, setSlug }: { tenant: string; slug: string; setS
 
   useEffect(() => {
     if (!slug && endpoints.data && endpoints.data.length > 0) {
-      setSlug(endpoints.data[0].slug);
+      const preferred = endpoints.data.find(ep => liveEndpoints?.has(ep.slug)) ?? endpoints.data[0];
+      setSlug(preferred.slug);
     }
-  }, [endpoints.data, slug, setSlug]);
+  }, [endpoints.data, slug, setSlug, liveEndpoints]);
 
   useEffect(() => {
-    if (!slug) return;
+    if (!slug || unpublished) {
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
+    setLoading(true);
     api
       .playgroundCall(tenant, slug, { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} })
       .then((res) => {
@@ -75,7 +103,7 @@ function Session({ tenant, slug, setSlug }: { tenant: string; slug: string; setS
     return () => {
       cancelled = true;
     };
-  }, [tenant, slug]);
+  }, [tenant, slug, unpublished]);
 
   const callEndpoint = async (method: string, params: Record<string, unknown>) => {
     const rpcPayload = { jsonrpc: "2.0", id: Date.now(), method, params };
@@ -174,7 +202,7 @@ function Session({ tenant, slug, setSlug }: { tenant: string; slug: string; setS
   return (
     <div className="space-y-6">
       <div className="page-heading">
-        <h1>{msg("在线调试")}</h1>
+        <h1>{msg("端点调试")}</h1>
         <div className="flex gap-2">
         <Button variant="outline" disabled={!selectedTool} onClick={() => {
           try {
@@ -182,12 +210,12 @@ function Session({ tenant, slug, setSlug }: { tenant: string; slug: string; setS
             copyText(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params }, null, 2));
           } catch (e) { toast.error((e as Error).message); }
         }}>{msg("复制请求")}</Button>
-        <Button variant="outline" disabled={!output} onClick={() => copyText(JSON.stringify(output, null, 2))}>{msg("复制响应")}</Button>
+        {!!output && <Button variant="outline" onClick={() => copyText(JSON.stringify(output, null, 2))}>{msg("复制响应")}</Button>}
         </div>
       </div>
 
-      <div className="debug-layout grid gap-5 lg:grid-cols-12">
-        <Card className="lg:col-span-5">
+      <div className="debug-layout">
+        <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               <Terminal className="size-4" />
@@ -205,17 +233,20 @@ function Session({ tenant, slug, setSlug }: { tenant: string; slug: string; setS
                     <SelectValue placeholder={msg("选择端点...")} />
                   </SelectTrigger>
                   <SelectContent>
-                    {(endpoints.data ?? []).map((ep) => (
-                      <SelectItem key={ep.id} value={ep.slug}>
-                        {ep.slug} ({ep.authMode === "token" ? msg("Token 鉴权") : msg("公开")})
-                      </SelectItem>
-                    ))}
+                    {(endpoints.data ?? []).map((ep) => {
+                      const epLive = !liveEndpoints || liveEndpoints.has(ep.slug);
+                      return (
+                        <SelectItem key={ep.id} value={ep.slug}>
+                          {ep.slug} ({ep.authMode === "token" ? msg("Token 鉴权") : msg("公开")}{!epLive ? " · " + msg("未上线") : ""})
+                        </SelectItem>
+                      );
+                    })}
                   </SelectContent>
                 </Select>
                 <Button
                   variant="outline"
                   onClick={() => listMut.mutate()}
-                  disabled={!slug || loading || listMut.isPending || invokeMut.isPending}
+                  disabled={!slug || unpublished || loading || listMut.isPending || invokeMut.isPending}
                 >
                   <RefreshCw className={`size-4 ${listMut.isPending ? "animate-spin" : ""}`} />
                   {loading || listMut.isPending ? msg("获取中…") : msg("拉取工具")}
@@ -223,68 +254,86 @@ function Session({ tenant, slug, setSlug }: { tenant: string; slug: string; setS
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <Label htmlFor="pg-token">{msg("端点 Bearer Token（可选）")}</Label>
-              <Input
-                id="pg-token"
-                type="password"
-                value={token}
-                disabled={invokeMut.isPending || listMut.isPending || loading}
-                onChange={e => {
-                  setToken(e.target.value);
-                  setToolsList([]);
-                  setSelectedTool("");
-                  setUiHtml(null);
-                  setElapsed(null);
-                  setErrMsg(null);
-                  setOutput(null);
-                  setArgsText("{}");
-                }}
-                placeholder="tbs_..."
-                className="font-mono text-xs"
-              />
-            </div>
+            {unpublished ? (
+              <div className="space-y-3 rounded-lg border border-dashed bg-muted/40 p-4 text-xs text-muted-foreground">
+                <p>{msg("该端点尚未发布上线，发布后即可在此拉取工具并在线调试。")}</p>
+                {onPublish && (
+                  <Button size="sm" onClick={onPublish}>
+                    <Rocket className="size-3.5" />
+                    {msg("发布上线")}
+                  </Button>
+                )}
+              </div>
+            ) : (
+              <>
+                <details className="space-y-2">
+                  <summary className="cursor-pointer text-sm">{token.trim() ? msg("使用端点 Token") : msg("端点 Bearer Token（可选）")}</summary>
+                  <Label className="sr-only" htmlFor="pg-token">{msg("端点 Bearer Token（可选）")}</Label>
+                  <Input
+                    id="pg-token"
+                    type="password"
+                    value={token}
+                    disabled={invokeMut.isPending || listMut.isPending || loading}
+                    onChange={e => {
+                      setToken(e.target.value);
+                      setToolsList([]);
+                      setSelectedTool("");
+                      setUiHtml(null);
+                      setElapsed(null);
+                      setErrMsg(null);
+                      setOutput(null);
+                      setArgsText("{}");
+                    }}
+                    placeholder="tbs_..."
+                    className="font-mono text-xs"
+                  />
+                </details>
 
-            <div className="space-y-1.5">
-              <Label>{msg("选择工具 (")}{toolsList.length})</Label>
-              <Select value={selectedTool} disabled={invokeMut.isPending} onValueChange={value => {
-                setSelectedTool(value);
-                setElapsed(null);
-                setArgsText("{}");
-                setOutput(null);
-                setUiHtml(null);
-                setErrMsg(null);
-              }}>
-                <SelectTrigger aria-label={msg("选择工具")} className="w-full">
-                  <SelectValue placeholder={loading ? msg("读取中…") : msg("点击「拉取工具」获取列表")} />
-                </SelectTrigger>
-                <SelectContent>
-                  {toolsList.map((t) => (
-                    <SelectItem key={t.name} value={t.name}>
-                      {t.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {activeToolObj?.description && (
-                <p className="text-xs text-muted-foreground">{activeToolObj.description}</p>
-              )}
-            </div>
-            <Arguments fields={schemaFields(activeToolObj?.inputSchema)} raw={argsText} setRaw={setArgsText} />
+                <div className="space-y-1.5">
+                  <Label>{msg("选择工具 (")}{toolsList.length})</Label>
+                  <Select value={selectedTool} disabled={invokeMut.isPending} onValueChange={value => {
+                    setSelectedTool(value);
+                    setElapsed(null);
+                    setArgsText("{}");
+                    setOutput(null);
+                    setUiHtml(null);
+                    setErrMsg(null);
+                  }}>
+                    <SelectTrigger aria-label={msg("选择工具")} className="w-full">
+                      <SelectValue placeholder={loading ? msg("读取中…") : msg("点击「拉取工具」获取列表")} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {toolsList.map((t) => (
+                        <SelectItem key={t.name} value={t.name}>
+                          {t.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {activeToolObj?.description && (
+                    <details key={selectedTool} className="text-xs">
+                      <summary className="cursor-pointer font-medium">{msg("工具说明")}</summary>
+                      <p className="mt-2 whitespace-pre-wrap break-words leading-5 text-muted-foreground">{activeToolObj.description}</p>
+                    </details>
+                  )}
+                </div>
+                <Arguments fields={schemaFields(activeToolObj?.inputSchema)} raw={argsText} setRaw={setArgsText} />
 
-            <Button
-              className="w-full"
-              onClick={() => invokeMut.mutate()}
-              disabled={!slug || !selectedTool || invokeMut.isPending}
-            >
-              <Play className="size-4" />
-              {invokeMut.isPending ? msg("调用中...") : msg("调用工具")}
-            </Button>
+                <Button
+                  className="w-full"
+                  onClick={() => invokeMut.mutate()}
+                  disabled={!slug || !selectedTool || invokeMut.isPending}
+                >
+                  <Play className="size-4" />
+                  {invokeMut.isPending ? msg("调用中...") : msg("调用工具")}
+                </Button>
+              </>
+            )}
           </CardContent>
         </Card>
 
-        <Card className="lg:col-span-7">
-          <Tabs key={uiHtml ? "preview" : "result"} defaultValue="result">
+        <Card>
+          <Tabs key={uiHtml ? "preview" : output ? "result" : "empty"} defaultValue="result">
             <CardHeader className="pb-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -294,11 +343,11 @@ function Session({ tenant, slug, setSlug }: { tenant: string; slug: string; setS
                   </CardDescription>
                 </div>
                 <div className="flex items-center gap-2">
-                  <TabsList variant="line">
+                  {!!output && <TabsList variant="line">
                     <TabsTrigger value="result">{msg("结果")}</TabsTrigger>
                     <TabsTrigger value="response">{msg("原始报文")}</TabsTrigger>
-                    <TabsTrigger value="app" disabled={!uiHtml}>{msg("App 预览")}</TabsTrigger>
-                  </TabsList>
+                    {uiHtml && <TabsTrigger value="app">{msg("App 预览")}</TabsTrigger>}
+                  </TabsList>}
                 </div>
               </div>
             </CardHeader>
@@ -314,7 +363,9 @@ function Session({ tenant, slug, setSlug }: { tenant: string; slug: string; setS
                 ) : !errMsg && (
                   <div className="empty">
                     <Terminal />
-                    {loading || listMut.isPending ? msg("正在获取工具…") : invokeMut.isPending ? msg("正在执行…") : selectedTool ? msg("填写参数后调用 ") + selectedTool : msg("请选择已发布的端点并拉取工具")}
+                    {unpublished
+                      ? msg("该端点尚未发布上线，发布后即可在此拉取工具并在线调试。")
+                      : loading || listMut.isPending ? msg("正在获取工具…") : invokeMut.isPending ? msg("正在执行…") : selectedTool ? msg("填写参数后调用 ") + selectedTool : msg("请选择已发布的端点并拉取工具")}
                   </div>
                 )}
               </TabsContent>

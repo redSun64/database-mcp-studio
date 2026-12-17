@@ -76,6 +76,54 @@ func doMCP(t *testing.T, client *http.Client, url, bearer string, rpcMethod stri
 	return doJSON(t, client, http.MethodPost, url, bearer, payload)
 }
 
+func TestManagementStatus(t *testing.T) {
+	ctx := context.Background()
+	logger, err := log.NewStdLogger(os.Stdout, os.Stderr, "error")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, slug := range []string{"", "demo"} {
+		token := ""
+		if slug != "" {
+			token = strings.Repeat("x", 32)
+		}
+		t.Setenv("TOOLBOX_STUDIO_MANAGEMENT_TENANT", slug)
+		t.Setenv("TOOLBOX_STUDIO_MANAGEMENT_TOKEN", token)
+		srv, err := studio.NewServer(ctx, studio.ServerConfig{
+			Version: "test", Address: "127.0.0.1", Port: 9123, AdminToken: "test-admin",
+			DBDSN: filepath.Join(t.TempDir(), "studio.db"), MasterKey: "integration-test-master-key",
+		}, logger, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer srv.Shutdown(ctx)
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+		url := ts.URL + "/api/v1/meta/management-mcp"
+		resp, err := ts.Client().Get(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatal("expected admin authentication")
+		}
+		check := func(exists bool) {
+			t.Helper()
+			code, status := doJSON(t, ts.Client(), http.MethodGet, url, "test-admin", nil)
+			if code != 200 || len(status) != 4 || status["url"] != "http://127.0.0.1:9123/management/mcp" ||
+				status["enabled"] != (slug != "") || status["tenant"] != slug || status["tenantExists"] != exists {
+				t.Fatal("unexpected management status")
+			}
+		}
+		check(false)
+		if _, err := srv.Store().CreateTenant(ctx, "demo", "Demo"); err != nil {
+			t.Fatal(err)
+		}
+		check(slug != "")
+	}
+}
+
 func TestStudioMultiTenantEndToEndMVP(t *testing.T) {
 	ctx := context.Background()
 	logger, err := log.NewStdLogger(os.Stdout, os.Stderr, "error")
@@ -312,6 +360,24 @@ func TestStudioMultiTenantEndToEndMVP(t *testing.T) {
 	})
 	if code != http.StatusOK || debugRes["ok"] != true || !strings.Contains(mustJSON(debugRes), "350") {
 		t.Fatalf("expected debug SQL sum 350, code=%d res=%v", code, debugRes)
+	}
+
+	code, debugRes = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/tenants/acme/tools/debug", admin, map[string]any{
+		"type": "sqlite-sql", "sourceName": "main_db",
+		"config": map[string]any{
+			"statement": `SELECT {{if eq .metric "double"}}2 * {{end}}?1 AS amount`,
+			"templateParameters": []any{map[string]any{
+				"name": "metric", "type": "string", "description": "Calculation",
+				"default": "single", "allowedValues": []string{"single", "double"},
+			}},
+			"parameters": []any{map[string]any{
+				"name": "count", "type": "integer", "description": "Value", "default": 1,
+			}},
+		},
+		"arguments": map[string]any{"metric": "double", "count": 21},
+	})
+	if code != http.StatusOK || !strings.Contains(mustJSON(debugRes), `"amount":42`) {
+		t.Fatalf("expected template and integer argument to yield 42, code=%d res=%v", code, debugRes)
 	}
 
 	code, pgRes := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/tenants/acme/endpoints/sales/playground", admin, map[string]any{

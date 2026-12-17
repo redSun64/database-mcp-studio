@@ -23,6 +23,7 @@ import (
 	"github.com/googleapis/mcp-toolbox/internal/embeddingmodels"
 	"github.com/googleapis/mcp-toolbox/internal/sources"
 	"github.com/googleapis/mcp-toolbox/internal/tools"
+	"github.com/googleapis/mcp-toolbox/internal/tools/querymeta"
 	"github.com/googleapis/mcp-toolbox/internal/util"
 	"github.com/googleapis/mcp-toolbox/internal/util/parameters"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -56,6 +57,7 @@ type Config struct {
 	Statement          string                `yaml:"statement" validate:"required"`
 	Parameters         parameters.Parameters `yaml:"parameters"`
 	TemplateParameters parameters.Parameters `yaml:"templateParameters"`
+	IncludeQueryMeta   bool                  `yaml:"includeQueryMeta,omitempty"`
 }
 
 var _ tools.ToolConfig = Config{}
@@ -112,6 +114,17 @@ func (t Tool) Invoke(ctx context.Context, s sources.Source, params parameters.Pa
 	resp, err := source.RunSQL(ctx, newStatement, sliceParams)
 	if err != nil {
 		return nil, util.ProcessGeneralError(err)
+	}
+	if t.Cfg.IncludeQueryMeta {
+		return querymeta.BuildStructuredResult(querymeta.Options{
+			ToolName:     t.Cfg.Name,
+			Dialect:      "postgres",
+			Statement:    newStatement,
+			Params:       sliceParams,
+			Args:         paramsMap,
+			SecureParams: querymeta.SecureParamNames(t.Cfg.Parameters, t.Cfg.TemplateParameters),
+			Rows:         resp,
+		}), nil
 	}
 	return resp, nil
 }

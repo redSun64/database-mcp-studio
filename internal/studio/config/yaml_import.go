@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"path"
 	"strings"
 
 	yaml "github.com/goccy/go-yaml"
@@ -16,20 +18,74 @@ import (
 
 // ImportSummary reports how many objects were imported from a Toolbox YAML payload.
 type ImportSummary struct {
-	Sources   int `json:"sources"`
-	Tools     int `json:"tools"`
-	Apps      int `json:"apps"`
-	Endpoints int `json:"endpoints"`
+	Sources        int          `json:"sources"`
+	Tools          int          `json:"tools"`
+	Apps           int          `json:"apps"`
+	Endpoints      int          `json:"endpoints"`
+	Files          []ImportFile `json:"files,omitempty"`
+	PendingSources []string     `json:"pendingSources,omitempty"`
+}
+
+// ImportFile describes one UI resource without returning uploaded HTML.
+type ImportFile struct {
+	Name     string `json:"name"`
+	Path     string `json:"path"`
+	Filename string `json:"filename"`
+	Existing bool   `json:"existing"`
+	Status   string `json:"status"`
 }
 
 // ImportTenantYAML parses flat or nested Toolbox YAML documents and upserts them into a tenant.
 func ImportTenantYAML(ctx context.Context, st *store.Store, cipher *crypto.Cipher, tenantID string, raw []byte) (ImportSummary, error) {
+	return ImportTenantYAMLWithFiles(ctx, st, cipher, tenantID, raw, nil, false)
+}
+
+// ImportTenantYAMLWithFiles resolves UI paths only against explicit uploads, never the host filesystem.
+func ImportTenantYAMLWithFiles(ctx context.Context, st *store.Store, cipher *crypto.Cipher, tenantID string, raw []byte, files map[string]string, preview bool) (ImportSummary, error) {
 	docs, err := decodeYAMLDocuments(raw)
 	if err != nil {
 		return ImportSummary{}, err
 	}
-
+	// Preview runs exactly the same constraints and reference checks, but never commits.
+	rollbackPreview := errors.New("preview complete")
 	var summary ImportSummary
+	err = st.Transaction(ctx, func(tx *store.Store) error {
+		var err error
+		summary, err = mergeDocuments(ctx, tx, cipher, tenantID, docs, files)
+		if err != nil {
+			return err
+		}
+		snap, err := tx.BuildTenantSnapshot(ctx, tenantID)
+		if err != nil {
+			return err
+		}
+		if _, _, err = buildServerConfig(ctx, snap, cipher, true); err != nil {
+			return err
+		}
+		if preview {
+			return rollbackPreview
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, rollbackPreview) {
+		return ImportSummary{}, err
+	}
+	return summary, nil
+}
+
+func mergeDocuments(ctx context.Context, st *store.Store, cipher *crypto.Cipher, tenantID string, docs []map[string]any, files map[string]string) (ImportSummary, error) {
+	var summary ImportSummary
+	existing, err := st.ListApps(ctx, tenantID)
+	if err != nil {
+		return summary, err
+	}
+	byName := make(map[string]store.App)
+	for _, app := range existing {
+		byName[app.Name] = app
+	}
+	groups := make(map[string]bool)
+	seenApps := make(map[string]bool)
+	used := make(map[string]string)
 	for _, doc := range docs {
 		kind, _ := doc["kind"].(string)
 		name, _ := doc["name"].(string)
@@ -41,6 +97,9 @@ func ImportTenantYAML(ctx context.Context, st *store.Store, cipher *crypto.Ciphe
 			if err := importSourceDoc(ctx, st, cipher, tenantID, name, doc); err != nil {
 				return summary, err
 			}
+			if HasSourcePlaceholder(doc) {
+				summary.PendingSources = append(summary.PendingSources, name)
+			}
 			summary.Sources++
 		case "tool":
 			if err := importToolDoc(ctx, st, tenantID, name, doc); err != nil {
@@ -49,21 +108,68 @@ func ImportTenantYAML(ctx context.Context, st *store.Store, cipher *crypto.Ciphe
 			summary.Tools++
 		case "resource":
 			isUI, _ := doc["ui"].(bool)
-			if isUI {
-				if err := importUIResourceDoc(ctx, st, tenantID, name, doc); err != nil {
-					return summary, err
+			if !isUI {
+				continue
+			}
+			name = strings.TrimSpace(name)
+			if seenApps[name] {
+				return summary, fmt.Errorf("duplicate UI resource %q", name)
+			}
+			seenApps[name] = true
+			summary.Apps++
+			if doc["type"] == "file" {
+				location, _ := doc["path"].(string)
+				if strings.TrimSpace(location) == "" && name != "" {
+					location = "./ui/" + name + ".html"
+					doc["path"] = location
 				}
-				summary.Apps++
+				base := path.Base(strings.ReplaceAll(location, "\\", "/"))
+				if strings.TrimSpace(location) == "" || base == "." || base == ".." || base == "/" {
+					return summary, fmt.Errorf("resource %q requires a file path", name)
+				}
+				old, exists := byName[name]
+				file := ImportFile{Name: name, Path: location, Filename: base, Existing: exists, Status: "pending"}
+				body, supplied := files[base]
+				if supplied {
+					if strings.TrimSpace(body) == "" {
+						return summary, fmt.Errorf("empty HTML file %q", base)
+					}
+					if previous, ok := used[base]; ok && previous != location {
+						return summary, fmt.Errorf("ambiguous HTML filename %q: use distinct filenames", base)
+					}
+					used[base] = location
+					file.Status = "attached"
+				} else if exists && (old.Type != "html" || strings.TrimSpace(old.Content) != "") {
+					file.Status = "reuse"
+				}
+				summary.Files = append(summary.Files, file)
+				if file.Status == "reuse" {
+					continue
+				}
+				doc["text"] = body
+			} else if body, _ := doc["text"].(string); strings.TrimSpace(body) == "" {
+				return summary, fmt.Errorf("resource %q requires non-empty text", name)
+			}
+			if err := importUIResourceDoc(ctx, st, tenantID, name, doc); err != nil {
+				return summary, err
 			}
 		case "group", "toolset":
-			if name == "" {
+			name = strings.TrimSpace(name)
+			if name == "" && kind == "toolset" {
 				name = "default"
 			}
+			if groups[name] {
+				return summary, fmt.Errorf("duplicate group %q", name)
+			}
+			groups[name] = true
 			if err := importGroupDoc(ctx, st, tenantID, name, doc); err != nil {
 				return summary, err
 			}
 			summary.Endpoints++
 		}
+	}
+	if len(used) != len(files) {
+		return summary, fmt.Errorf("one or more HTML files do not match any UI resource path")
 	}
 	return summary, nil
 }
@@ -131,6 +237,9 @@ func importToolDoc(ctx context.Context, st *store.Store, tenantID, name string, 
 	}
 
 	cfgMap := cloneWithoutKeys(doc, "kind", "name", "type", "source", "description", "authRequired", "ui")
+	if ui, ok := doc["ui"].(map[string]any); ok && ui["visibility"] != nil {
+		cfgMap["ui"] = document{"visibility": ui["visibility"]}
+	}
 	rawJSON, _ := json.Marshal(cfgMap)
 	_, err := st.UpsertTool(ctx, tenantID, store.Tool{
 		Name:             name,
@@ -149,48 +258,102 @@ func importUIResourceDoc(ctx context.Context, st *store.Store, tenantID, name st
 	uri, _ := doc["uri"].(string)
 	mimeType, _ := doc["mimeType"].(string)
 	textBody, _ := doc["text"].(string)
+	var border *bool
+	if value, ok := doc["prefersBorder"].(bool); ok {
+		border = &value
+	}
+	cfg := map[string]any{}
+	if desc, ok := doc["description"]; ok {
+		cfg["description"] = desc
+	}
+	if doc["type"] == "file" {
+		cfg["path"] = doc["path"]
+	}
+	if doc["type"] == "file" && textBody == "" {
+		cfg["pendingPath"] = doc["path"]
+	}
+	if permissions, ok := doc["permissions"]; ok {
+		cfg["permissions"] = permissions
+	}
+	configJSON, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
 	cspBytes := []byte("{}")
 	if csp, ok := doc["csp"]; ok {
 		if b, err := json.Marshal(csp); err == nil {
 			cspBytes = b
 		}
 	}
-	_, err := st.UpsertApp(ctx, tenantID, store.App{
-		Name:       name,
-		URI:        uri,
-		Type:       "html",
-		MimeType:   mimeType,
-		Content:    textBody,
-		ConfigJSON: "{}",
-		CSPJSON:    string(cspBytes),
-		Enabled:    true,
+	_, err = st.UpsertApp(ctx, tenantID, store.App{
+		Name:          name,
+		URI:           uri,
+		Type:          "html",
+		MimeType:      mimeType,
+		Content:       textBody,
+		ConfigJSON:    string(configJSON),
+		PrefersBorder: border,
+		CSPJSON:       string(cspBytes),
+		Enabled:       true,
 	})
 	return err
 }
 
 func importGroupDoc(ctx context.Context, st *store.Store, tenantID, name string, doc map[string]any) error {
 	desc, _ := doc["description"].(string)
-	var toolNames []string
-	if rawTools, ok := doc["tools"].([]any); ok {
-		for _, item := range rawTools {
-			if s, ok := item.(string); ok {
-				toolNames = append(toolNames, s)
-			}
+	rawTools, ok := doc["tools"].([]any)
+	if !ok {
+		return fmt.Errorf("group %q: tools must be a list of tool names", name)
+	}
+	toolNames := make([]string, 0, len(rawTools))
+	seen := make(map[string]bool)
+	for _, item := range rawTools {
+		tool, ok := item.(string)
+		if !ok || strings.TrimSpace(tool) == "" || seen[tool] {
+			return fmt.Errorf("group %q: invalid or duplicate tool name %v", name, item)
 		}
+		seen[tool] = true
+		toolNames = append(toolNames, tool)
 	}
 	toolBytes, _ := json.Marshal(toolNames)
-	if len(toolNames) == 0 {
-		toolBytes = []byte("[]")
-	}
-	_, err := st.UpsertEndpoint(ctx, tenantID, store.Endpoint{
+	ep := store.Endpoint{
 		Slug:          name,
 		Name:          name,
 		Description:   desc,
 		ToolNamesJSON: string(toolBytes),
 		AppNamesJSON:  "[]",
-		AuthMode:      store.EndpointAuthToken,
-		Enabled:       true,
-	})
+		AuthMode:      store.EndpointAuthToken, Enabled: true,
+	}
+	old, err := st.GetEndpointBySlug(ctx, tenantID, name)
+	if err == nil {
+		ep.Name, ep.AuthMode, ep.AppNamesJSON = old.Name, old.AuthMode, old.AppNamesJSON
+		bindings, e := DecodePrebuiltBindings(old.PrebuiltToolsJSON)
+		if e != nil {
+			return e
+		}
+		retained := bindings[:0]
+		for _, b := range bindings {
+			if seen[b.EffectiveName()] {
+				retained = append(retained, b)
+				delete(seen, b.EffectiveName())
+			}
+		}
+		custom := toolNames[:0]
+		for _, n := range toolNames {
+			if seen[n] {
+				custom = append(custom, n)
+			}
+		}
+		raw, _ := json.Marshal(custom)
+		ep.ToolNamesJSON = string(raw)
+		if len(retained) > 0 {
+			raw, _ = json.Marshal(retained)
+			ep.PrebuiltToolsJSON = string(raw)
+		}
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	_, err = st.UpsertEndpoint(ctx, tenantID, ep)
 	return err
 }
 
@@ -223,8 +386,16 @@ func decodeYAMLDocuments(raw []byte) ([]map[string]any, error) {
 			continue
 		}
 		// Expand nested Toolbox YAML format (sources:, tools:, resources:, groups:, toolsets:).
+		for section := range doc {
+			if _, ok := nestedKindMap[section]; !ok {
+				return nil, fmt.Errorf("unsupported YAML section %q", section)
+			}
+		}
 		for section, kind := range nestedKindMap {
 			sub, ok := doc[section].(map[string]any)
+			if !ok && doc[section] != nil {
+				return nil, fmt.Errorf("%s must be a mapping", section)
+			}
 			if !ok {
 				continue
 			}
@@ -236,16 +407,22 @@ func decodeYAMLDocuments(raw []byte) ([]map[string]any, error) {
 					entry["name"] = itemName
 					flat = append(flat, entry)
 				case []any:
-					if kind == "toolset" {
-						flat = append(flat, map[string]any{
-							"kind":  "toolset",
-							"name":  itemName,
-							"tools": typed,
-						})
+					if kind != "toolset" && kind != "group" {
+						return nil, fmt.Errorf("invalid %s %q: expected a mapping", kind, itemName)
 					}
+					flat = append(flat, map[string]any{
+						"kind":  kind,
+						"name":  itemName,
+						"tools": typed,
+					})
+				default:
+					return nil, fmt.Errorf("invalid %s %q", kind, itemName)
 				}
 			}
 		}
+	}
+	if len(flat) == 0 {
+		return nil, fmt.Errorf("no Toolbox configuration found")
 	}
 	return flat, nil
 }

@@ -8,6 +8,7 @@ export interface Tenant {
 }
 
 export interface SourceItem {
+  needsConfiguration?: boolean;
   id: string;
   tenantId: string;
   name: string;
@@ -148,7 +149,7 @@ export interface TypeDescriptor {
   fields: FieldSchema[];
 }
 
-export type AppComponentType = "metric_cards" | "table" | "bar_chart" | "line_chart";
+export type AppComponentType = "metric_cards" | "table" | "bar_chart" | "line_chart" | "pie_chart";
 
 export interface AppComponentSpec {
   id: string;
@@ -157,6 +158,9 @@ export interface AppComponentSpec {
   dataPath?: string; // JSON path in result (e.g. "rows", "metrics", or "" for root array/object)
   xField?: string;
   yField?: string;
+  yFields?: string[];
+  stacked?: boolean;
+  width?: "full" | "half";
   columns?: string[];
   metrics?: { label: string; field: string; prefix?: string; suffix?: string }[];
 }

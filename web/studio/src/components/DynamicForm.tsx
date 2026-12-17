@@ -37,7 +37,9 @@ export function formConfig(fields: FieldSchema[], value: Config): Config {
   return config;
 }
 
-export function DynamicForm({ fields, value, onChange, validate, invalid }: {
+export function DynamicForm({ fields, value, onChange, validate, invalid, connectionLayout, flattenOptional }: {
+  connectionLayout?: boolean;
+  flattenOptional?: boolean;
   invalid?: number;
   validate?: boolean;
   fields: FieldSchema[]; value: Config; onChange: (next: Config) => void;
@@ -71,13 +73,30 @@ export function DynamicForm({ fields, value, onChange, validate, invalid }: {
       {error && <p id={id + "-error"} role="alert" className="text-xs text-destructive">{error}</p>}
     </div>;
   }
-  return <div className="space-y-3.5">{main.map(render)}
+  const rows = [];
+  for (let i = 0; i < main.length; i++) {
+    const field = main[i];
+    const next = main[i + 1];
+    const host = field.name === "host" && next?.name === "port";
+    const credentials = ["user", "username"].includes(field.name) && next?.name === "password";
+    if (connectionLayout && (host || credentials)) {
+      rows.push(<div key={field.name} className={host ? "connection-pair connection-host" : "connection-pair"}>
+        {render(field)}{render(next)}
+      </div>);
+      i++;
+    } else {
+      rows.push(render(field));
+    }
+  }
+  return <div className="space-y-3.5">{rows}
     {!!pool.length && <Disclosure key={"pool-" + invalid} title={msg("连接池")} defaultOpen={pool.some(f => value[f.name] !== undefined)}>
       <p className="py-2 text-xs text-muted-foreground">{msg("留空使用驱动默认值。限制按数据源和运行实例分别生效。")}</p>
       <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">{pool.map(render)}</div>
     </Disclosure>}
-    {!!optional.length && <Disclosure key={invalid} title={msg("更多配置 · ") + optional.length} defaultOpen={optional.some(f => value[f.name] !== undefined)}>
-      <div className="space-y-3.5 pt-3">{optional.map(render)}</div>
-    </Disclosure>}
+    {!!optional.length && (flattenOptional
+      ? <div className="space-y-3.5">{optional.map(render)}</div>
+      : <Disclosure key={invalid} title={msg("更多配置 · ") + optional.length} defaultOpen={optional.some(f => value[f.name] !== undefined)}>
+        <div className="space-y-3.5 pt-3">{optional.map(render)}</div>
+      </Disclosure>)}
   </div>;
 }

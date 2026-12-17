@@ -32,6 +32,23 @@ import (
 	"github.com/googleapis/mcp-toolbox/internal/util/parameters"
 )
 
+func TestStringMCPChoices(t *testing.T) {
+	for _, tc := range []struct {
+		allowed []any
+		want    []string
+	}{
+		{[]any{"day", "status", "day"}, []string{"day", "status"}},
+		{[]any{"day", "^status.*"}, nil},
+		{[]any{"day", 1}, nil},
+	} {
+		p := parameters.NewStringParameter("dimension", "Group by", parameters.WithStringAllowedValues(tc.allowed))
+		m, _ := p.McpManifest()
+		if !slices.Equal(m.Enum, tc.want) {
+			t.Errorf("enum = %v, want %v", m.Enum, tc.want)
+		}
+	}
+}
+
 func TestParametersMarshal(t *testing.T) {
 	ctx, err := testutils.ContextWithNewLogger()
 	if err != nil {

@@ -14,6 +14,7 @@ const groups = {
   "图数据库": ["neo4j", "dgraph", "arcadedb", "falkordb"],
   "接口": ["http"],
 };
+
 const marks: Record<string, [LucideIcon, string]> = {
   arcadedb:[Network,"#d36117"], falkordb:[Waypoints,"#844de0"], firebird:[Flame,"#db510b"],
   http:[Globe,"#1776ce"], mindsdb:[BrainCircuit,"#8e52cf"], mssql:[Server,"#cc3434"],
@@ -42,6 +43,6 @@ export function SourcePicker({ sources, selected, choose }: {
     <div className="driver-list">{rows.map(s => <Button variant="surface" size="fit" key={s.type} aria-pressed={s.type === selected} onClick={() => choose(s.type)}>
       <SourceIcon type={s.type}/>{s.label}
     </Button>)}</div>
-    {!rows.length && <div className="empty">{msg("没有匹配的数据源")}<Button variant="surface" size="fit" onClick={() => {setQuery("");setGroup("");}}>{msg("清空筛选")}</Button></div>}
+    {!rows.length && <div className="empty">{msg("没有匹配的数据源")}<Button variant="surface" size="fit" onClick={() => { setQuery(""); setGroup(""); }}>{msg("清空筛选")}</Button></div>}
   </section>;
 }

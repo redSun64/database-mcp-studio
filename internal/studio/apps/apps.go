@@ -55,6 +55,21 @@ func BuildResourceConfig(app store.App) (resources.ResourceConfig, error) {
 
 	switch appType {
 	case "html":
+		var options struct {
+			Permissions json.RawMessage `json:"permissions"`
+		}
+		if app.ConfigJSON != "" {
+			if err := json.Unmarshal([]byte(app.ConfigJSON), &options); err != nil {
+				return nil, fmt.Errorf("app %q config: %w", app.Name, err)
+			}
+		}
+		if len(options.Permissions) > 0 {
+			var permissions resources.PermissionsConfig
+			if err := permissions.UnmarshalYAML(options.Permissions); err != nil {
+				return nil, fmt.Errorf("app %q permissions: %w", app.Name, err)
+			}
+			base.Permissions = &permissions
+		}
 		if strings.TrimSpace(app.Content) == "" {
 			return nil, fmt.Errorf("app %q content must not be empty", app.Name)
 		}
@@ -112,6 +127,9 @@ func ComposeTemplateHTML(configJSON string) (string, error) {
 	trimmed := strings.TrimSpace(configJSON)
 	if trimmed == "" {
 		trimmed = "{}"
+	}
+	if err := ValidateTemplateConfig(trimmed); err != nil {
+		return "", err
 	}
 	var parsed any
 	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {

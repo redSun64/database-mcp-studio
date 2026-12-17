@@ -45,7 +45,6 @@ export function DeploymentsPage({ tenant, onPublish, publishing, changes }: {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [snapshotModal, setSnapshotModal] = useState<{ version: number; json: string } | null>(null);
 
-
   const rollbackMut = useMutation({
     mutationFn: (version: number) => api.rollback(tenant, version),
     onSuccess: (dep) => {
@@ -63,9 +62,7 @@ export function DeploymentsPage({ tenant, onPublish, publishing, changes }: {
     <div className="release-page space-y-6">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">{msg("发布与版本回滚")}</h1>
-        <p className="text-sm text-muted-foreground">
-          {msg("校验草稿配置并原子切换租户运行时；旧请求完成后自动释放连接池，支持一键回滚历史版本。")}
-        </p>
+
       </div>
 
       <Card>
@@ -75,7 +72,7 @@ export function DeploymentsPage({ tenant, onPublish, publishing, changes }: {
             {msg("待发布变更")} {live && <span className="state ml-2 font-normal">{msg("当前线上 v")}{live.version}</span>}
           </CardTitle>
           <Button onClick={onPublish} disabled={publishing || rollbackMut.isPending}>
-            {publishing ? msg("正在构建发布...") : msg("发布运行时")}
+            {publishing ? msg("正在构建发布...") : msg("发布上线")}
           </Button>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -112,7 +109,7 @@ export function DeploymentsPage({ tenant, onPublish, publishing, changes }: {
               {(deployments.data ?? []).length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={5} className="py-8 text-center text-xs text-muted-foreground">
-                    {deployments.isPending ? msg("加载中…") : deployments.isError ? msg("版本加载失败，请刷新重试") : msg("暂无发布历史，请先点击上方「发布运行时」。")}
+                    {deployments.isPending ? msg("加载中…") : deployments.isError ? msg("版本加载失败，请刷新重试") : msg("暂无发布历史，请先点击上方「发布上线」。")}
                   </TableCell>
                 </TableRow>
               ) : (

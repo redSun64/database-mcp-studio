@@ -570,6 +570,7 @@ type ParameterManifest struct {
 
 // ParameterMcpManifest represents properties when served as part of a ToolMcpManifest.
 type ParameterMcpManifest struct {
+	Enum                 []string              `json:"enum,omitempty"`
 	Type                 string                `json:"type"`
 	Description          string                `json:"description"`
 	Items                *ParameterMcpManifest `json:"items,omitempty"`
@@ -923,6 +924,26 @@ func (p *StringParameter) GetDefault() any {
 		return nil
 	}
 	return *p.Default
+}
+
+// McpManifest exposes only literal choices. A regexp is a constraint, not a selectable value.
+func (p *StringParameter) McpManifest() (ParameterMcpManifest, []string) {
+	manifest, auth := p.CommonParameter.McpManifest()
+	if p.GetSecure() || len(p.ExcludedValues) != 0 {
+		return manifest, auth
+	}
+	var values []string
+	for _, raw := range p.AllowedValues {
+		value, ok := raw.(string)
+		if !ok || regexp.QuoteMeta(value) != value {
+			return manifest, auth
+		}
+		if !slices.Contains(values, value) {
+			values = append(values, value)
+		}
+	}
+	manifest.Enum = values
+	return manifest, auth
 }
 
 // Manifest returns the manifest for the StringParameter.

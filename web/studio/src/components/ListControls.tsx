@@ -9,9 +9,9 @@ import { Choice } from "@/components/Choice";
 const views = new Map<string, View>();
 interface View {
   query: string; field: string; status: string; hours: string;
-  page: number; size: number; sort: string; descending: boolean; compact: boolean; hidden: string[];
+  page: number; size: number; sort: string; descending: boolean;
 }
-const defaults: View = { query: "", field: "", status: "", hours: "", page: 0, size: 20, sort: "time", descending: true, compact: false, hidden: [] };
+const defaults: View = { query: "", field: "", status: "", hours: "", page: 0, size: 20, sort: "time", descending: true };
 
 export function useListView(key: string) {
   const frame = useRef<HTMLDivElement>(null);

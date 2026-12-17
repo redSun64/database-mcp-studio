@@ -31,6 +31,13 @@ func New(db *gorm.DB) *Store {
 	return &Store{db: db}
 }
 
+// Transaction runs a batch of draft operations against the same database transaction.
+func (s *Store) Transaction(ctx context.Context, fn func(*Store) error) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return fn(New(tx))
+	})
+}
+
 // Close closes the underlying database connection pool.
 func (s *Store) Close() error {
 	sqlDB, err := s.db.DB()
