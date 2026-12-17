@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"github.com/googleapis/mcp-toolbox/internal/studio/apps"
 	"io"
 	"net/http"
 	"path"
@@ -112,18 +111,9 @@ func serveArchive(w http.ResponseWriter, r *http.Request, s store.TenantSnapshot
 		if !a.Enabled {
 			continue
 		}
-		if a.Type == "template" {
-			html, err := apps.ComposeTemplateHTML(a.ConfigJSON)
-			if err != nil {
-				writeError(w, r, 400, err.Error())
-				return
-			}
-			a.Content = html
-			a.Type = "html"
-		}
 		loc := path.Clean(config.FilePath(a))
 		if !config.ValidHTMLPath(loc) || files[loc] != "" || a.Type != "html" || a.Content == "" {
-			writeError(w, r, 400, "missing, legacy or conflicting HTML file: "+a.Name)
+			writeError(w, r, 400, "missing or conflicting HTML file: "+a.Name)
 			return
 		}
 		files[loc] = a.Content

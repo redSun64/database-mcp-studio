@@ -1,23 +1,21 @@
-# Stage 1: Build Studio UI and MCP App Renderer
+# Stage 1: Build Studio UI
 FROM node:24-slim AS frontend
 WORKDIR /app/web
 RUN corepack enable && corepack prepare pnpm@11.20.0 --activate
 COPY web/pnpm-workspace.yaml web/package.json ./
 COPY web/packages/shared/package.json ./packages/shared/
 COPY web/studio/package.json ./studio/
-COPY web/app-renderer/package.json ./app-renderer/
 RUN pnpm install
 COPY web/ ./
 RUN pnpm build
 
-# Stage 2: Build Go binary with embedded Studio SPA & App Renderer
+# Stage 2: Build Go binary with embedded Studio SPA
 FROM golang:1.27 AS backend
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=frontend /app/web/studio/dist ./web/studio/dist
-COPY --from=frontend /app/web/app-renderer/dist ./web/app-renderer/dist
 RUN CGO_ENABLED=1 go build -o /toolbox-studio .
 
 # Stage 3: Minimal runtime image

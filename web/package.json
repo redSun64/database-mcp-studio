@@ -4,7 +4,6 @@
   "scripts": {
     "dev:studio": "pnpm --filter @toolbox-studio/studio dev",
     "build:studio": "pnpm --filter @toolbox-studio/studio build",
-    "build:renderer": "pnpm --filter @toolbox-studio/app-renderer build",
-    "build": "pnpm build:renderer && pnpm build:studio"
+    "build": "pnpm build:studio"
   }
 }

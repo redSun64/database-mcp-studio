@@ -41,7 +41,7 @@ The interface supports English and Simplified Chinese. Studio detects your brows
 | **Data source management** <br> Configure and test connections to databases and browse schema metadata. | **Visual tool editor** <br> Author parameterized SQL, Redis/Valkey commands, or HTTP tools with a built-in editor. |
 | **Debug & Playground** <br> Test drafts with real inputs, inspect results, and verify published MCP tools. | **Scoped MCP endpoints** <br> Create multiple endpoints per workspace, select allowed tools, and issue endpoint tokens. |
 | **MCP Apps** <br> Manage UI resources and bind tools to apps for compatible MCP hosts. | **Publish & rollback** <br> Review draft changes, publish updated runtime configurations, and roll back versions. |
-| **Workspaces & logs** <br> Organize sources and tools by workspace; inspect execution and audit records. | **Self-hosted** <br> Go binary with embedded web UI and app renderer; SQLite or PostgreSQL metadata. |
+| **Workspaces & logs** <br> Organize sources and tools by workspace; inspect execution and audit records. | **Self-hosted** <br> Go binary with embedded web UI; SQLite or PostgreSQL metadata. |
 
 Supported examples include **PostgreSQL, MySQL, SQLite, Redis/Valkey and HTTP**. Studio builds on the Toolbox execution engine; consult the [upstream README](README.upstream.md) for its broader integrations.
 
@@ -55,7 +55,7 @@ Debugging a draft runs the statement against the real database and can modify da
 
 ## Quick Start
 
-From the repository root, use Go 1.27.4+, Node.js 24, and pnpm. Build both web bundles **before** compiling Go: the binary embeds the Studio and the MCP App renderer.
+From the repository root, use Go 1.27.4+, Node.js 24, and pnpm. Build the web bundle **before** compiling Go: the binary embeds the Studio SPA.
 
 ```sh
 git clone https://github.com/redSun64/database-mcp-studio.git

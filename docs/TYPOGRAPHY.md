@@ -1,6 +1,6 @@
 # Database MCP Studio Typography
 
-Studio and the embedded MCP App Renderer share one typography system, defined as design tokens in `web/studio/src/index.css` and consumed through Tailwind utilities or the `--type-*` aliases.
+Studio typography uses one design-token system, defined in `web/studio/src/index.css` and consumed through Tailwind utilities or the `--type-*` aliases.
 
 ## Font families
 

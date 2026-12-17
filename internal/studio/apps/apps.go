@@ -8,11 +8,10 @@ import (
 	"github.com/googleapis/mcp-toolbox/internal/resources"
 	"github.com/googleapis/mcp-toolbox/internal/resources/text"
 	"github.com/googleapis/mcp-toolbox/internal/studio/store"
-	"github.com/googleapis/mcp-toolbox/web"
 )
 
 // BuildResourceConfig converts a Studio App record into an upstream Toolbox UI ResourceConfig.
-// Supports "html" (custom HTML), "template" (universal AppRenderer + JSON config), and "remote".
+// Supports "html" (business-maintained custom HTML) and "remote" UI resources.
 func BuildResourceConfig(app store.App) (resources.ResourceConfig, error) {
 	if !app.Enabled {
 		return nil, fmt.Errorf("app %q is disabled", app.Name)
@@ -83,21 +82,6 @@ func BuildResourceConfig(app store.App) (resources.ResourceConfig, error) {
 		}
 		return cfg, nil
 
-	case "template":
-		rendered, err := ComposeTemplateHTML(app.ConfigJSON)
-		if err != nil {
-			return nil, fmt.Errorf("compose template app %q: %w", app.Name, err)
-		}
-		cfg := &text.Config{
-			ResourceConfigBase: base,
-			Text:               rendered,
-		}
-		cfg.SetDefaults()
-		if err := cfg.Validate(); err != nil {
-			return nil, fmt.Errorf("validate template app %q resource: %w", app.Name, err)
-		}
-		return cfg, nil
-
 	case "remote":
 		var spec RemoteSpec
 		if err := json.Unmarshal([]byte(app.ConfigJSON), &spec); err != nil {
@@ -122,39 +106,7 @@ func BuildResourceConfig(app store.App) (resources.ResourceConfig, error) {
 	}
 }
 
-// ComposeTemplateHTML injects safely serialized JSON app config into the embedded AppRenderer HTML.
-func ComposeTemplateHTML(configJSON string) (string, error) {
-	trimmed := strings.TrimSpace(configJSON)
-	if trimmed == "" {
-		trimmed = "{}"
-	}
-	if err := ValidateTemplateConfig(trimmed); err != nil {
-		return "", err
-	}
-	var parsed any
-	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
-		return "", fmt.Errorf("invalid template JSON: %w", err)
-	}
-	canonical, err := json.Marshal(parsed)
-	if err != nil {
-		return "", err
-	}
-	// Escape </script> and HTML comment markers to prevent script tag breakout.
-	safeJSON := strings.ReplaceAll(string(canonical), "</", `<\/`)
-	safeJSON = strings.ReplaceAll(safeJSON, "<!--", `<\!--`)
-
-	rendererHTML, err := web.AppRendererHTML()
-	if err != nil {
-		return "", fmt.Errorf("load embedded app-renderer: %w", err)
-	}
-
-	scriptTag := fmt.Sprintf(`<script id="toolbox-app-config" type="application/json">%s</script>`, safeJSON)
-	if idx := strings.LastIndex(strings.ToLower(rendererHTML), "</body>"); idx >= 0 {
-		return rendererHTML[:idx] + scriptTag + rendererHTML[idx:], nil
-	}
-	return rendererHTML + scriptTag, nil
-}
-
+// readAllowPrivateFlag reads a test-only private network opt-in flag.
 func readAllowPrivateFlag(raw string) (bool, bool) {
 	var m map[string]any
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {

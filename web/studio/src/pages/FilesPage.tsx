@@ -23,7 +23,6 @@ import { api } from "@/lib/api";
 import { msg } from "@/lib/i18n";
 import { copyText } from "@/lib/workspace";
 import { useDraft } from "@/hooks/use-draft";
-import { legacyStarterHTML } from "@/lib/legacy-html";
 import type { ToolParam } from "@/lib/tool-inputs";
 
 type FilesPageProps = { tenant: string; item?: AppItem; done: () => void; dark: boolean };
@@ -83,12 +82,7 @@ export function FilesPage({ tenant, item, done, dark }: FilesPageProps) {
     item ? (initialPath.split("/").pop() || `${item.name}.html`) : "",
   );
   const [dragging, setDragging] = useState(false);
-  const [html, setHtml] = useState(() => {
-    const existing = item?.content ?? "";
-    if (existing.trim()) return existing;
-    if (item?.type === "template") return legacyStarterHTML(item.name, item.configJson);
-    return "";
-  });
+  const [html, setHtml] = useState(() => item?.content ?? "");
   const [viewTab, setViewTab] = useState<"preview" | "source">("preview");
   const [selectedToolName, setSelectedToolName] = useState("");
   const [argsText, setArgsText] = useState("{}");
@@ -97,7 +91,6 @@ export function FilesPage({ tenant, item, done, dark }: FilesPageProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const qc = useQueryClient();
   const draft = useDraft(JSON.stringify([name, html]));
-  const legacy = item?.type === "template";
 
   const effectivePath = item
     ? config.path || config.pendingPath || `./ui/${item.name}.html`
@@ -266,11 +259,6 @@ export function FilesPage({ tenant, item, done, dark }: FilesPageProps) {
         </div>
       </div>
 
-      {legacy && (
-        <Alert>
-          <AlertDescription>{msg("当前为历史模板资源，保存后转换为 HTML 资源。")}</AlertDescription>
-        </Alert>
-      )}
       {(base.error || save.error) && (
         <p className="text-sm text-destructive" role="alert">
           {(base.error || save.error)?.message}

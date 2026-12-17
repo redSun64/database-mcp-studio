@@ -149,34 +149,3 @@ export interface TypeDescriptor {
   fields: FieldSchema[];
 }
 
-export type AppComponentType = "metric_cards" | "table" | "bar_chart" | "line_chart" | "pie_chart";
-
-export interface AppComponentSpec {
-  id: string;
-  type: AppComponentType;
-  title?: string;
-  dataPath?: string; // JSON path in result (e.g. "rows", "metrics", or "" for root array/object)
-  xField?: string;
-  yField?: string;
-  yFields?: string[];
-  stacked?: boolean;
-  width?: "full" | "half";
-  columns?: string[];
-  metrics?: { label: string; field: string; prefix?: string; suffix?: string }[];
-}
-
-export interface AppActionSpec {
-  label: string;
-  toolName: string;
-  paramName?: string;
-}
-
-export interface AppTemplateConfig {
-  title: string;
-  subtitle?: string;
-  dataPath?: string;
-  refreshTool?: string;
-  actions?: AppActionSpec[];
-  components: AppComponentSpec[];
-}
-

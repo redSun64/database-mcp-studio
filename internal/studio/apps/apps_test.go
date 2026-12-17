@@ -12,23 +12,6 @@ import (
 	"github.com/googleapis/mcp-toolbox/internal/studio/store"
 )
 
-func TestComposeTemplateHTMLSafeInjection(t *testing.T) {
-	cfg := `{"title":"Sales </script><script>alert(1)</script>","components":[{"id":"c1","type":"table"}]}`
-	html, err := ComposeTemplateHTML(cfg)
-	if err != nil {
-		t.Fatalf("ComposeTemplateHTML: %v", err)
-	}
-	if !strings.Contains(html, `<script id="toolbox-app-config" type="application/json">`) {
-		t.Fatalf("missing embedded app config script tag")
-	}
-	if strings.Contains(html, `</script><script>alert(1)</script>`) {
-		t.Fatalf("unescaped closing script tag allows XSS breakout")
-	}
-	if !strings.Contains(html, `<\/script>`) {
-		t.Fatalf("expected escaped script closing sequence")
-	}
-}
-
 func TestRemoteUIValidationSSRFAndHashCheck(t *testing.T) {
 	blocked := []string{
 		"http://example.com/app.html",
@@ -88,24 +71,16 @@ func TestRemoteUIValidationSSRFAndHashCheck(t *testing.T) {
 	}); err == nil {
 		t.Fatalf("expected oversized response error")
 	}
+}
 
-	// BuildResourceConfig for template app
-	rc, err := BuildResourceConfig(store.App{
+func TestTemplateAppTypeIsRemoved(t *testing.T) {
+	if _, err := BuildResourceConfig(store.App{
 		Name:       "tpl_app",
 		URI:        "ui://tpl_app",
 		Type:       "template",
 		ConfigJSON: `{"title":"Orders","components":[{"id":"t1","type":"table"}]}`,
 		Enabled:    true,
-	})
-	if err != nil {
-		t.Fatalf("BuildResourceConfig template: %v", err)
-	}
-	res, err := rc.Initialize(context.Background())
-	if err != nil {
-		t.Fatalf("Initialize template resource: %v", err)
-	}
-	content, err := res.Read(context.Background(), nil)
-	if err != nil || !strings.Contains(content.(string), `"title":"Orders"`) {
-		t.Fatalf("expected template config in resource read, err=%v", err)
+	}); err == nil || !strings.Contains(err.Error(), "unsupported app type") {
+		t.Fatalf("expected template apps to be rejected, got %v", err)
 	}
 }

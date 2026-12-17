@@ -17,7 +17,6 @@ import { api } from "@/lib/api";
 import { copyText, keyOf, linked, meta, names, prebuiltBindings, urlFor, type Kind, type Navigate, type RecordItem, type Workspace } from "@/lib/workspace";
 
 function appTypeLabel(type: string) {
-  if (type === "template") return msg("模板");
   if (type === "remote") return msg("远程资源");
   if (type === "file" || type === "html") return "HTML";
   return type || "—";

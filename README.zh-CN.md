@@ -41,7 +41,7 @@ Database MCP Studio 基于 [MCP Toolbox for Databases](https://github.com/google
 | **数据源管理** <br> 配置连接、测试连通性、浏览数据库 Schema。 | **可视化工具开发** <br> 编写参数化 SQL、Redis/Valkey 命令或 HTTP 工具。 |
 | **调试与 Playground** <br> 输入真实参数调试草稿、查看结果、验证已发布工具。 | **独立 MCP Endpoint** <br> 每个工作区支持多个端点，独立配置工具集合和访问凭据。 |
 | **MCP Apps** <br> 管理 UI Resource、绑定工具，在兼容的 MCP Host 中呈现界面。 | **动态发布与回滚** <br> 核对草稿变更、动态发布运行时配置、回滚历史版本。 |
-| **工作区与日志** <br> 按工作区管理数据源和工具，查看调用日志及审计记录。 | **私有化部署** <br> Go 单二进制内嵌前端及 App 渲染器，支持 SQLite 或 PostgreSQL 元数据。 |
+| **工作区与日志** <br> 按工作区管理数据源和工具，查看调用日志及审计记录。 | **私有化部署** <br> Go 单二进制内嵌前端，支持 SQLite 或 PostgreSQL 元数据。 |
 
 数据源示例：**PostgreSQL、MySQL、SQLite、Redis/Valkey、HTTP**。更多上游集成可参见 [Toolbox 原始文档](README.upstream.md)。
 
@@ -55,7 +55,7 @@ Database MCP Studio 基于 [MCP Toolbox for Databases](https://github.com/google
 
 ## 快速开始
 
-准备 Go 1.27.4 或更高版本、Node.js 24 和 pnpm。Go 二进制会内嵌工作台与 MCP App 渲染器，先构建两个前端应用。
+准备 Go 1.27.4 或更高版本、Node.js 24 和 pnpm。Go 二进制会内嵌工作台前端，请先构建前端应用。
 
 ```sh
 git clone https://github.com/redSun64/database-mcp-studio.git

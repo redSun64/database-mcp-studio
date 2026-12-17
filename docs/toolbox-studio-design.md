@@ -18,7 +18,7 @@ Toolbox Studio 是基于 Google MCP Toolbox for Databases 的多租户可视化�
 | Endpoints | 自由组合 Tools，创建多个独立 MCP Endpoint，管理访问凭据 |
 | Playground | 在线测试 MCP 服务、查看工具清单及执行结果 |
 | Deployments | 配置草稿、动态发布、版本管理及回滚 |
-| MCP Apps | UI Resource 管理、HTML 上传/编辑、模板配置、工具绑定及交互预览 |
+| MCP Apps | UI Resource 管理、HTML 上传/编辑、工具绑定及交互预览 |
 | Logs | 操作审计、工具调用记录、执行耗时及异常监控 |
 
 ## 3. 整体架构
@@ -48,7 +48,7 @@ flowchart TD
 - 保留上游 Toolbox 的 Sources、Tools、Groups、Resources、Auth 及 MCP 协议实现。
 - 新增租户运行时管理器，每个租户拥有独立的运行时资源及数据源连接。
 - 新增数据库配置存储、管理 API、配置发布和权限管理模块。
-- 管理后台和通用 MCP App Renderer 分别构建，通过 Go Embed 内嵌，最终统一由 Go 服务对外提供。
+- 管理后台由 Go Embed 内嵌，最终统一由 Go 服务对外提供。
 - 第一版不引入独立 MCP Gateway、微服务、Redis 或 Kubernetes 等强制依赖。
 
 ## 4. 技术选型
@@ -115,20 +115,17 @@ Endpoint 映射到 Toolbox 原生 Group，通过租户路由暴露多个独立�
 
 ### 5.5 MCP Apps 配置与渲染
 
-MCP Apps 作为租户内独立管理的 UI Resource，与 Tool 解耦。同一个 App 可以被多个 Tool 复用，通过 Toolbox 原生 UI 绑定机制随 Endpoint 发布。支持三种配置模式：
+MCP Apps 作为租户内独立管理的 UI Resource，与 Tool 解耦。同一个 App 可以被多个 Tool 复用，通过 Toolbox 原生 UI 绑定机制随 Endpoint 发布。交互界面由业务侧自行维护，Studio 只负责资源管理与发布；支持两种配置模式：
 
 | 模式 | 说明 |
 | --- | --- |
-| 自定义 HTML（MVP） | 上传或在线编辑自包含 HTML，支持 MCP Apps SDK、Tool 绑定和沙箱预览 |
-| 内置可视化模板 | 选择表格、指标卡、折线图、柱状图等组件，配置数据字段、布局和筛选参数 |
+| 自定义 HTML | 业务侧上传或在线编辑自包含 HTML，支持 MCP Apps SDK、Tool 绑定和沙箱预览 |
 | 远程 UI Resource | 配置受信任的远程 HTML 资源，服务端按安全策略获取，优先采用固定版本或内容哈希 |
-
-模板模式采用通用 **MCP App Renderer**：通过 JSON 配置描述组件、数据字段映射及交互动作，使用 React + shadcn/ui + Recharts 动态渲染。Renderer 预先构建为自包含 HTML，服务端将经过安全序列化的 App 配置与渲染器组合成 UI Resource；新增或修改模板 App 无需重新编译前端。管理后台与 Renderer 共享基础 UI 组件及配置协议。
 
 ```mermaid
 flowchart LR
     A[App Studio] --> B[App Registry / 版本配置]
-    B --> C[HTML / JSON Renderer / 远程资源]
+    B --> C[业务侧维护的 HTML / 远程资源]
     C --> D[Toolbox UI Resource]
     T[SQL Tool] --> D
     D --> E[MCP Endpoint]
@@ -136,11 +133,11 @@ flowchart LR
     F -->|交互调用 Tool| E
 ```
 
-- App 注册表保存租户、名称、类型、内容或模板配置、资源 URI、版本、Tool 绑定及安全策略。
+- App 注册表保存租户、名称、类型、HTML 内容、资源 URI、版本、Tool 绑定及安全策略。
 - 复用 Toolbox 原生 MCP Apps 协议与 Resource 机制，使用官方 SDK 接收工具结果、调用其他已授权 Tool，优先以 `structuredContent` 传递图表数据；必要时增加结果适配层。
 - App 内日期筛选、分页、明细查询等交互通过 Host 调用 Tool，不直接访问数据库或持有数据库凭据。对仅供 App 使用的工具，按协议支持情况配置可见性。
 - App 发布、回滚与 Tool/Endpoint 配置版本协调，确保资源 URI、绑定关系与运行时版本一致；远程资源支持需封装适配，不假设上游 YAML 已直接支持任意 URL。
-- 后台提供 App 列表、HTML 编辑/上传、工具绑定、示例数据或真实授权结果预览、模板配置和发布功能。MVP 优先实现 HTML 上传、绑定、预览和发布，随后增加 JSON 模板及远程资源模式；暂不开发复杂拖拽式低代码编辑器。
+- 后台提供 App 列表、HTML 编辑/上传、工具绑定、示例数据或真实授权结果预览和发布功能；暂不开发复杂拖拽式低代码编辑器。
 
 ### 5.6 安全与隔离
 
@@ -165,12 +162,12 @@ Toolbox Studio
 ├── Endpoints     MCP 服务发布及凭据
 ├── Playground    工具调用与调试
 ├── Deployments   配置版本及回滚
-├── MCP Apps      App Studio / HTML 编辑、模板、绑定及预览
+├── MCP Apps      App Studio / HTML 编辑、绑定及预览
 ├── Logs          调用日志与审计
 └── Settings      租户成员与权限
 ```
 
-核心 SQL Studio 采用 IDE 风格布局：左侧数据库 Schema 树，中间 Monaco SQL 编辑器，右侧工具参数与元数据配置，下方显示调试结果及错误信息。Endpoint 页面支持选择工具、关联 Apps、复制 MCP URL、配置访问凭据和在线测试。App Studio 提供 HTML 编辑器、模板配置表单和沙箱预览。
+核心 SQL Studio 采用 IDE 风格布局：左侧数据库 Schema 树，中间 Monaco SQL 编辑器，右侧工具参数与元数据配置，下方显示调试结果及错误信息。Endpoint 页面支持选择工具、关联 Apps、复制 MCP URL、配置访问凭据和在线测试。App Studio 提供 HTML 编辑器与沙箱预览。
 
 ## 7. 项目组织与部署
 
@@ -185,8 +182,7 @@ toolbox-studio/
 │       └── apps/        # App Registry、资源提供与发布
 ├── web/
 │   ├── studio/          # React + shadcn/ui 管理后台
-│   ├── app-renderer/    # 通用 MCP App Renderer
-│   └── packages/        # 共享 UI、图表与 App Schema
+│   └── packages/        # 共享类型与工具
 ├── migrations/          # 元数据库迁移
 ├── Dockerfile
 └── go.mod
@@ -205,7 +201,7 @@ toolbox-studio serve --port 8080
 | Phase 1：运行时 | 完成多租户、独立数据源、多个 Endpoint、动态配置发布与基础安全隔离 |
 | Phase 2：管理后台 | 完成 shadcn/ui 管理界面、连接管理、SQL Tool 编辑调试、Endpoint 发布、MCP Apps HTML 上传/绑定/预览/发布 |
 | Phase 3：管理闭环 | 完成版本回滚、权限增强、调用日志、Playground 和部署体验 |
-| Phase 4：能力扩展 | 完成 JSON 驱动的 MCP Apps 模板、远程 UI Resource、更多数据源适配及可选容器隔离 |
+| Phase 4：能力扩展 | 完成远程 UI Resource、更多数据源适配及可选容器隔离 |
 
 MVP 验收标准：两个租户可独立配置数据源和同名工具；每个租户可发布多个 MCP Endpoint；工具可在线修改并生效；未授权请求无法跨租户或跨 Endpoint 调用；无须重启服务即可发布配置；可上传一个自定义 HTML App，绑定 SQL Tool 并发布到指定 Endpoint，在兼容 MCP Apps 的 Host 中渲染和交互调用，未授权 Endpoint 无法读取资源。
 

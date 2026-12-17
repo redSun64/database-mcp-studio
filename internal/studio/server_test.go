@@ -17,7 +17,6 @@ import (
 	_ "github.com/googleapis/mcp-toolbox/internal/sources/sqlite"
 	"github.com/googleapis/mcp-toolbox/internal/studio"
 	_ "github.com/googleapis/mcp-toolbox/internal/tools/sqlite/sqlitesql"
-	"github.com/googleapis/mcp-toolbox/web"
 	_ "modernc.org/sqlite"
 )
 
@@ -390,7 +389,7 @@ func TestStudioMultiTenantEndToEndMVP(t *testing.T) {
 		t.Fatalf("expected playground tools/list to include list_orders, code=%d res=%v", code, pgRes)
 	}
 
-	// 13. Verify embedded Studio SPA and App Renderer assets are served
+	// 13. Verify embedded Studio SPA assets are served
 	uiResp, err := client.Get(ts.URL + "/")
 	if err != nil {
 		t.Fatalf("GET /: %v", err)
@@ -398,40 +397,6 @@ func TestStudioMultiTenantEndToEndMVP(t *testing.T) {
 	defer uiResp.Body.Close()
 	if uiResp.StatusCode != http.StatusOK || !strings.Contains(uiResp.Header.Get("Content-Type"), "text/html") {
 		t.Fatalf("expected embedded Studio HTML on /, got status=%d ct=%s", uiResp.StatusCode, uiResp.Header.Get("Content-Type"))
-	}
-	rendererHTML, err := web.AppRendererHTML()
-	if err != nil || !strings.Contains(rendererHTML, "<!doctype html>") {
-		t.Fatalf("expected embedded app-renderer HTML, err=%v", err)
-	}
-
-	// 14. Verify Phase 4 Template MCP App & YAML import
-	if code, res := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/tenants/acme/apps", admin, map[string]any{
-		"name":   "orders_board",
-		"uri":    "ui://orders_board",
-		"type":   "template",
-		"config": map[string]any{"title": "Acme Orders Board", "components": []any{map[string]any{"id": "c1", "type": "table"}}},
-	}); code != http.StatusOK {
-		t.Fatalf("upsert template app failed: code=%d res=%v", code, res)
-	}
-	if code, _ := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/tenants/acme/endpoints", admin, map[string]any{
-		"slug":      "analytics",
-		"name":      "Analytics",
-		"toolNames": []string{"sales_kpi"},
-		"appNames":  []string{"orders_board"},
-		"authMode":  "token",
-	}); code != http.StatusOK {
-		t.Fatalf("update analytics endpoint status=%d", code)
-	}
-	if code, res := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/tenants/acme/publish", admin, map[string]any{"message": "v3-template"}); code != http.StatusOK {
-		t.Fatalf("publish v3 failed: code=%d res=%v", code, res)
-	}
-	code, tplUI := doMCP(t, client, ts.URL+"/mcp/acme/analytics", tokAcmeAnalytics, "resources/read", map[string]any{"uri": "ui://orders_board"})
-	if code != http.StatusOK || !strings.Contains(mustJSON(tplUI), "Acme Orders Board") {
-		t.Fatalf("expected template app HTML with embedded config, code=%d res=%v", code, tplUI)
-	}
-	code, deniedTpl := doMCP(t, client, ts.URL+"/mcp/acme/sales", tokAcmeSales, "resources/read", map[string]any{"uri": "ui://orders_board"})
-	if code == http.StatusOK || deniedTpl["error"] == nil {
-		t.Fatalf("expected unauthorized endpoint 'sales' blocked from ui://orders_board, code=%d", code)
 	}
 
 	// Import nested YAML into Beta tenant
