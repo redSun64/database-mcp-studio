@@ -136,6 +136,12 @@ func validateTemplateSQLValue(dialect, value string) error {
 	return nil
 }
 
+// sqlDialectForToolType extracts the database dialect from SQL tool types
+// such as "mysql-sql" and "postgres-execute-sql".
+func sqlDialectForToolType(toolType string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(toolType, "-execute-sql"), "-sql")
+}
+
 // scanSQL returns unquoted word tokens and the number of non-empty statements.
 func scanSQL(dialect, input string) ([]string, int, error) {
 	var tokens []string

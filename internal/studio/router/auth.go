@@ -155,14 +155,30 @@ func requestIP(r *http.Request) string {
 	return strings.TrimSpace(r.RemoteAddr)
 }
 
+func isInternalProxyIP(ip net.IP) bool {
+	return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()
+}
+
 func (h *APIHandler) clientIP(r *http.Request) string {
 	if h != nil && h.TrustProxyHeaders {
 		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-			for _, part := range strings.Split(xff, ",") {
-				candidate := strings.TrimSpace(part)
-				if ip := net.ParseIP(candidate); ip != nil {
+			parts := strings.Split(xff, ",")
+			var fallback string
+			for i := len(parts) - 1; i >= 0; i-- {
+				candidate := strings.TrimSpace(parts[i])
+				ip := net.ParseIP(candidate)
+				if ip == nil {
+					continue
+				}
+				if fallback == "" {
+					fallback = ip.String()
+				}
+				if !isInternalProxyIP(ip) {
 					return ip.String()
 				}
+			}
+			if fallback != "" {
+				return fallback
 			}
 		}
 		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {

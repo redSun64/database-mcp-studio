@@ -97,3 +97,16 @@ func TestBuildResourceConfigRejectsAllowPrivateJSONFlag(t *testing.T) {
 		t.Fatal("expected __allowPrivateTest flag in ConfigJSON to be rejected")
 	}
 }
+
+func TestBuildResourceConfigRejectsTrailingRemoteJSON(t *testing.T) {
+	app := store.App{
+		Name:       "trailing_json",
+		URI:        "ui://trailing-json",
+		Type:       "remote",
+		ConfigJSON: `{"url":"https://cdn.example.com/app.html"}{"extra":true}`,
+		Enabled:    true,
+	}
+	if _, err := BuildResourceConfig(app); err == nil || !strings.Contains(err.Error(), "trailing data") {
+		t.Fatalf("expected trailing JSON to be rejected, got %v", err)
+	}
+}

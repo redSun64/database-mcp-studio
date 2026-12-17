@@ -10,6 +10,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/googleapis/mcp-toolbox/internal/studio/store"
+	"github.com/googleapis/mcp-toolbox/internal/tools"
+	"github.com/googleapis/mcp-toolbox/internal/util/parameters"
 )
 
 func TestValidateReadOnlySQL(t *testing.T) {
@@ -51,6 +53,12 @@ func TestValidateReadOnlySQL(t *testing.T) {
 		if err := ValidateReadOnlySQL("sqlite", stmt); err == nil {
 			t.Fatalf("expected read-only guard to reject %q", stmt)
 		}
+	}
+	if got := sqlDialectForToolType("postgres-execute-sql"); got != "postgres" {
+		t.Fatalf("sqlDialectForToolType(postgres-execute-sql)=%q", got)
+	}
+	if got := sqlDialectForToolType("mysql-sql"); got != "mysql" {
+		t.Fatalf("sqlDialectForToolType(mysql-sql)=%q", got)
 	}
 	if err := ValidateReadOnlySQL("postgres", "SELECT 'unterminated"); err == nil {
 		t.Fatal("expected unterminated quote to be rejected")
@@ -257,5 +265,55 @@ func TestClientIPTrustsProxyHeadersOnlyWhenEnabled(t *testing.T) {
 	trusted := &APIHandler{TrustProxyHeaders: true}
 	if got := trusted.clientIP(req); got != "203.0.113.9" {
 		t.Fatalf("trusted clientIP = %q, want 203.0.113.9", got)
+	}
+}
+
+type stubTemplateSQLConfig struct {
+	tools.ToolConfig
+	Statement          string
+	TemplateParameters parameters.Parameters
+}
+
+func TestValidateResolvedReadOnlySQLBlocksRegexAndSplitBypass(t *testing.T) {
+	// Bypass 1: regex allowedValues (".*") letting arbitrary SQL through template interpolation.
+	regexCfg := stubTemplateSQLConfig{
+		Statement: "SELECT {{.expr}}",
+		TemplateParameters: parameters.Parameters{
+			parameters.NewStringParameter("expr", "expr", parameters.WithStringAllowedValues([]any{".*"})),
+		},
+	}
+	params := parameters.ParamValues{{Name: "expr", Value: "1; DELETE FROM orders"}}
+	if err := validateResolvedReadOnlySQL("mysql-sql", regexCfg, params); err == nil {
+		t.Fatal("expected resolved SQL guard to block regex allowedValues bypass")
+	}
+
+	// Bypass 2: split-keyword concatenation across two template parameters.
+	splitCfg := stubTemplateSQLConfig{
+		Statement: "WITH x AS ({{.a}}{{.b}} FROM orders RETURNING id) SELECT * FROM x",
+		TemplateParameters: parameters.Parameters{
+			parameters.NewStringParameter("a", "a", parameters.WithStringAllowedValues([]any{"DEL"})),
+			parameters.NewStringParameter("b", "b", parameters.WithStringAllowedValues([]any{"ETE"})),
+		},
+	}
+	splitParams := parameters.ParamValues{{Name: "a", Value: "DEL"}, {Name: "b", Value: "ETE"}}
+	if err := validateResolvedReadOnlySQL("postgres-sql", splitCfg, splitParams); err == nil {
+		t.Fatal("expected resolved SQL guard to block split-keyword concatenation")
+	}
+
+	// Dynamic *-execute-sql check.
+	execParams := parameters.ParamValues{{Name: "sql", Value: "DROP TABLE orders"}}
+	if err := validateResolvedReadOnlySQL("postgres-execute-sql", nil, execParams); err == nil {
+		t.Fatal("expected execute-sql read-only guard to reject DROP TABLE")
+	}
+}
+
+func TestClientIPIgnoresSpoofedLeftmostXFF(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
+	req.RemoteAddr = "10.0.0.2:44321"
+	req.Header.Set("X-Forwarded-For", "198.51.100.99, 203.0.113.9, 10.0.0.2")
+
+	trusted := &APIHandler{TrustProxyHeaders: true}
+	if got := trusted.clientIP(req); got != "203.0.113.9" {
+		t.Fatalf("trusted clientIP = %q, want 203.0.113.9 (right-most non-proxy hop)", got)
 	}
 }

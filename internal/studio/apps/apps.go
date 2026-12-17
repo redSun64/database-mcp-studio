@@ -3,6 +3,7 @@ package apps
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/googleapis/mcp-toolbox/internal/resources"
@@ -89,6 +90,10 @@ func BuildResourceConfig(app store.App) (resources.ResourceConfig, error) {
 			dec.DisallowUnknownFields()
 			if err := dec.Decode(&spec); err != nil {
 				return nil, fmt.Errorf("invalid remote configJson for app %q: %w", app.Name, err)
+			}
+			var extra any
+			if err := dec.Decode(&extra); err != io.EOF {
+				return nil, fmt.Errorf("invalid remote configJson for app %q: trailing data", app.Name)
 			}
 		}
 		base.Type = "remote_ui"

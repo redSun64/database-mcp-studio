@@ -24,6 +24,63 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+func TestReadOnlyDebugResolvedTemplateBypassBlocked(t *testing.T) {
+	ctx := context.Background()
+	srv, ts, _ := newAuthStudio(t, nil)
+	defer srv.Shutdown(ctx)
+	client, csrf := sessionClient(t, ts, "admin", "correct-horse-battery")
+	api := ts.URL + "/api/v1"
+	if code, res := sessionJSON(t, client, csrf, http.MethodPost, api+"/workspaces", map[string]any{"slug": "alpha", "name": "Alpha"}); code != http.StatusCreated {
+		t.Fatalf("workspace: %d %v", code, res)
+	}
+	db := seedOrdersDB(t, "orders.db", "ALPHA")
+	if code, res := sessionJSON(t, client, csrf, http.MethodPost, api+"/workspaces/alpha/sources", map[string]any{
+		"name": "main_db", "type": "sqlite", "config": map[string]any{"database": filepath.ToSlash(db)},
+	}); code != http.StatusOK {
+		t.Fatalf("source: %d %v", code, res)
+	}
+	templateParams := []any{map[string]any{
+		"name": "expr", "type": "string", "description": "expression",
+		"default": "1", "allowedValues": []any{".*"},
+	}}
+	baseReq := map[string]any{
+		"name": "tpl_tool", "type": "sqlite-sql", "sourceName": "main_db", "description": "template",
+		"config": map[string]any{
+			"statement":          "SELECT {{.expr}} AS value",
+			"templateParameters": templateParams,
+		},
+	}
+	bad := map[string]any{}
+	for k, v := range baseReq {
+		bad[k] = v
+	}
+	bad["arguments"] = map[string]any{"expr": "1; DELETE FROM orders"}
+	code, res := sessionJSON(t, client, csrf, http.MethodPost, api+"/workspaces/alpha/tools/debug", bad)
+	if code != http.StatusBadRequest || !strings.Contains(mustJSON(res), "read-only") {
+		t.Fatalf("resolved template write bypass not blocked: %d %v", code, res)
+	}
+	okReq := map[string]any{}
+	for k, v := range baseReq {
+		okReq[k] = v
+	}
+	okReq["arguments"] = map[string]any{"expr": "42"}
+	if code, res := sessionJSON(t, client, csrf, http.MethodPost, api+"/workspaces/alpha/tools/debug", okReq); code != http.StatusOK || !strings.Contains(mustJSON(res), "42") {
+		t.Fatalf("safe template debug failed: %d %v", code, res)
+	}
+	dbConn, err := sql.Open("sqlite", db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dbConn.Close()
+	var total, count int
+	if err := dbConn.QueryRow("SELECT COALESCE(SUM(total), 0), COUNT(*) FROM orders").Scan(&total, &count); err != nil {
+		t.Fatal(err)
+	}
+	if total != 350 || count != 2 {
+		t.Fatalf("blocked template bypass changed data: total=%d count=%d", total, count)
+	}
+}
+
 func TestSecurityHeaders(t *testing.T) {
 	ctx := context.Background()
 	srv, ts, _ := newAuthStudio(t, func(cfg *studio.ServerConfig) { cfg.TrustProxyHeaders = true })

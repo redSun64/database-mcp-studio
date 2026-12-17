@@ -606,7 +606,7 @@ func (h *APIHandler) executeTool(ctx context.Context, tenantID string, req debug
 	if readOnly {
 		switch req.Type {
 		case "sqlite-sql", "postgres-sql", "mysql-sql":
-			dialect := strings.TrimSuffix(req.Type, "-sql")
+			dialect := sqlDialectForToolType(req.Type)
 			if err := validateReadOnlyTemplateParameters(req.Config["templateParameters"], dialect); err != nil {
 				return nil, err
 			}
@@ -625,7 +625,7 @@ func (h *APIHandler) executeTool(ctx context.Context, tenantID string, req debug
 				return nil, fmt.Errorf("tool type %q is not allowed in read-only debug/test", req.Type)
 			}
 			if strings.HasSuffix(req.Type, "-sql") {
-				dialect := strings.TrimSuffix(req.Type, "-sql")
+				dialect := sqlDialectForToolType(req.Type)
 				if err := validateReadOnlyTemplateParameters(req.Config["templateParameters"], dialect); err != nil {
 					return nil, err
 				}
@@ -678,6 +678,11 @@ func (h *APIHandler) executeTool(ctx context.Context, tenantID string, req debug
 	if err != nil {
 		return nil, err
 	}
+	if readOnly {
+		if err := validateResolvedReadOnlySQL(req.Type, toolCfg, parsedParams); err != nil {
+			return nil, err
+		}
+	}
 
 	start := time.Now()
 	result, tbErr := tool.Invoke(execCtx, src, parsedParams, tools.AccessToken(""))
@@ -692,6 +697,64 @@ func (h *APIHandler) executeTool(ctx context.Context, tenantID string, req debug
 		out["rowLimit"] = 200
 	}
 	return out, nil
+}
+
+// validateResolvedReadOnlySQL validates the final SQL statement after template
+// parameters have been interpolated (blocking regex allowedValues and
+// cross-parameter keyword concatenation bypasses), as well as dynamic SQL
+// passed to *-execute-sql tools.
+func validateResolvedReadOnlySQL(toolType string, toolCfg tools.ToolConfig, parsedParams parameters.ParamValues) error {
+	if !strings.HasSuffix(toolType, "-sql") {
+		return nil
+	}
+	dialect := sqlDialectForToolType(toolType)
+	paramsMap := parsedParams.AsMap()
+	if strings.HasSuffix(toolType, "-execute-sql") {
+		if sqlStmt, ok := paramsMap["sql"].(string); ok {
+			return ValidateReadOnlySQL(dialect, sqlStmt)
+		}
+		return nil
+	}
+	resolved, ok, err := resolveToolSQLStatement(toolCfg, paramsMap)
+	if err != nil {
+		return err
+	}
+	if ok && strings.TrimSpace(resolved) != "" {
+		return ValidateReadOnlySQL(dialect, resolved)
+	}
+	return nil
+}
+
+func resolveToolSQLStatement(toolCfg tools.ToolConfig, paramsMap map[string]any) (string, bool, error) {
+	if toolCfg == nil {
+		return "", false, nil
+	}
+	v := reflect.ValueOf(toolCfg)
+	for v.Kind() == reflect.Ptr {
+		if v.IsNil() {
+			return "", false, nil
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return "", false, nil
+	}
+	stmtField := v.FieldByName("Statement")
+	if !stmtField.IsValid() || stmtField.Kind() != reflect.String {
+		return "", false, nil
+	}
+	stmt := stmtField.String()
+	tpField := v.FieldByName("TemplateParameters")
+	if tpField.IsValid() && tpField.CanInterface() {
+		if tp, ok := tpField.Interface().(parameters.Parameters); ok && len(tp) > 0 {
+			resolved, err := parameters.ResolveTemplateParams(tp, stmt, paramsMap)
+			if err != nil {
+				return "", true, err
+			}
+			return resolved, true, nil
+		}
+	}
+	return stmt, true, nil
 }
 
 // limitResultRows bounds tabular results from debug/test executions.
