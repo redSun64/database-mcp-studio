@@ -2,14 +2,15 @@
 
 <h1>Database MCP Studio</h1>
 
-<p><strong>构建相互隔离的工作空间，把 SQL 查询变成 AI 助手可以安全调用的 MCP 工具。</strong></p>
+<p><strong>面向异构数据源的 MCP Server 可视化管理与编排平台。</strong></p>
 
-<p>可视化编辑参数化 SQL 工具，在调试台查看真实结果，按端点授权工具，并支持超级管理员登录、多工作空间隔离与 Coding Agent 接入流程。</p>
+<p>连接 27 种内置数据源，编排自定义工具与预置工具，并将受控的 MCP Endpoint 发布给 AI Agent。底层基于 <a href="https://github.com/googleapis/mcp-toolbox">Google MCP Toolbox</a>。</p>
 
 <p>
   <a href="https://github.com/redSun64/database-mcp-studio/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/redSun64/database-mcp-studio?style=flat-square&color=6366f1"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square"></a>
-  <a href="https://modelcontextprotocol.io/"><img alt="Model Context Protocol" src="https://img.shields.io/badge/MCP-compatible-18181b?style=flat-square"></a>
+  <a href="https://modelcontextprotocol.io/"><img alt="MCP compatible" src="https://img.shields.io/badge/MCP-compatible-18181b?style=flat-square"></a>
+  <a href="https://github.com/googleapis/mcp-toolbox"><img alt="Powered by MCP Toolbox" src="https://img.shields.io/badge/engine-MCP%20Toolbox-4285F4?style=flat-square"></a>
   <a href="docs/STUDIO_DEVELOPMENT.md"><img alt="Self-hosted" src="https://img.shields.io/badge/deployment-self--hosted-0d9488?style=flat-square"></a>
 </p>
 
@@ -19,188 +20,227 @@
 
 <p>
   <a href="#快速开始">快速开始</a> ·
+  <a href="#架构总览">架构总览</a> ·
+  <a href="#核心能力">核心能力</a> ·
   <a href="#界面截图">界面截图</a> ·
-  <a href="#核心功能">核心功能</a> ·
-  <a href="#认证与工作空间">认证与工作空间</a> ·
   <a href="#文档">文档</a>
 </p>
 
-<img src="docs/images/studio-editor.png" alt="Database MCP Studio 参数化 SQL 工具编辑与右侧实时调试台" width="100%">
+<img src="docs/images/mcp-studio-architecture.svg" alt="Database MCP Studio 架构图：异构数据源经过隔离工作空间、工具编排和 MCP Endpoint，最终提供给 AI Agent 调用" width="100%">
 
-<sub>编辑参数化 SQL 工具，在右侧实时调试台输入参数并查看结果，同时可复制生成的 YAML 片段。</sub>
+<sub>连接数据源 → 定义工具 → 控制授权范围 → 发布 MCP Endpoint → 让 Agent 只调用被授权的能力。</sub>
 
 </div>
 
-Database MCP Studio 基于 [MCP Toolbox for Databases](https://github.com/googleapis/mcp-toolbox)。例如，销售助手只需传入地区就能查询热销商品；开发者可以把 SQL 留在服务端，无需向助手开放任意 SQL 执行权限。
+## 项目简介
 
-一个 Studio 实例由一个 **超级管理员（Super Admin）** 管理，可以创建多个完全隔离的 **工作空间（Workspace）**。每个工作空间独立拥有数据源、工具、MCP App 资源、MCP 端点、YAML 草稿、发布历史和运行时。浏览器管理操作使用服务端 Session，Coding Agent 使用绑定工作空间、限制权限范围的独立凭据。
+Database MCP Studio 是一个面向异构数据源的、自托管的 **MCP Server 管理与编排平台**。
 
-界面支持英文和简体中文。首次打开时跟随浏览器语言，之后可从侧栏切换，未保存的草稿会保留。
+项目基于 [MCP Toolbox for Databases](https://github.com/googleapis/mcp-toolbox) 构建：Toolbox 提供底层数据源与工具执行引擎，Studio 在其上增加可视化控制面，包括数据源配置、工具开发、工作空间隔离、Endpoint 权限管理、MCP Apps、版本发布和运行时生命周期管理。
+
+它解决的不是“让 AI 直接连数据库”，而是把不同系统的能力封装成有名称、有描述、有参数约束的 MCP Tools，再由 Endpoint 决定具体向哪个 Agent 暴露哪些工具。Agent 只能调用你发布和授权的能力，而不是直接获得底层数据源的全部访问权限。
+
+## 架构总览
+
+整个流程可以概括为四步：
+
+1. **连接数据源：** 在工作空间中配置不同类型的数据源。
+2. **编排工具：** 创建自定义工具，或选择受支持的 Toolbox 预置工具。
+3. **控制权限：** 为每个 MCP Endpoint 单独配置允许暴露的工具集合。
+4. **发布服务：** 发布版本化配置，并将 Endpoint 提供给 MCP 客户端。
+
+每个工作空间独立拥有自己的数据源、工具、MCP Apps、Endpoint、凭据、发布历史和运行时。一个工作空间也可以创建多个相互独立的 Endpoint，分别服务不同 Agent 或业务场景。
+
+## 核心能力
+
+| 能力 | 说明 |
+| --- | --- |
+| **异构数据源** | 内置 27 种数据源类型，覆盖关系型、分析型、文档与搜索、键值、宽列、图数据库及 HTTP API。 |
+| **可视化工具开发** | 通过动态表单和编辑器创建参数化/自由 SQL、HTTP、MongoDB、Redis/Valkey、Cypher、CQL、DQL、ES|QL 等工具。支持按需导入和导出 YAML，入门不需要手写 YAML。 |
+| **独立 MCP Endpoint** | 一个工作空间可以创建多个 Endpoint；每个 Endpoint 独立配置工具白名单、MCP App 资源和认证策略（Token 或显式关闭认证）。 |
+| **工作空间隔离** | 一个超级管理员管理多个工作空间；数据源、工具、App、Endpoint、API Key、发布记录和运行时均按工作空间隔离。 |
+| **MCP Apps** | 管理 HTML UI Resource，并将界面资源绑定到工具，在兼容的 MCP Host 中呈现。 |
+| **调试、发布与回滚** | 使用真实数据源调试工具草稿，检查待发布变更，发布版本化快照，并在需要时回滚。运行时通过原子切换更新，旧运行时会等待在途请求释放后再关闭。 |
+| **Coding Agent 工作流** | 可选 Management MCP、内置 Agent Skill 和受限 Workspace API Key，帮助编码 Agent 读取 Schema、校验和保存草稿，而不直接授予发布或修改数据源凭据的权限。 |
+| **私有化部署** | Go 服务端内嵌 Studio Web 前端；Studio 元数据支持 SQLite 或 PostgreSQL。 |
+
+## 支持的数据源
+
+当前 Studio 数据源选择器内置以下 27 种类型：
+
+| 分类 | 数据源 |
+| --- | --- |
+| **关系型** | PostgreSQL、MySQL、SQLite、SQL Server、Oracle、Firebird、CockroachDB、TiDB、OceanBase、YugabyteDB、SingleStore |
+| **分析型** | ClickHouse、Snowflake、Trino、MindsDB |
+| **文档与搜索** | MongoDB、Elasticsearch、Couchbase |
+| **键值与宽列** | Redis、Valkey、Cassandra、ScyllaDB |
+| **图数据库** | Neo4j、Dgraph、ArcadeDB、FalkorDB |
+| **接口** | HTTP |
+
+具体工具类型取决于数据源。根据连接器能力，可以定义 SQL、ES|QL、Cypher、CQL、DQL、MongoDB 操作、Redis/Valkey 命令或 HTTP 请求。
+
+> **当前界面能力边界：** 内置的表/字段 Schema 浏览目前支持 PostgreSQL、MySQL 和 SQLite。Toolbox 预置工具模板目前在 Studio 中开放给 SQLite、PostgreSQL、MySQL、ClickHouse 和 SQL Server。其他已列出的连接器可通过其支持的数据源和工具定义进行配置与调用。
+
+## 工作流程
+
+### 1. 配置数据源
+
+创建工作空间，添加一个或多个数据源，填写连接信息并测试连通性。数据源凭据在保存时会加密。
+
+### 2. 定义工具
+
+创建自定义工具，配置数据源、工具类型、描述、输入参数以及 SQL 或请求内容。例如，可以创建一个接收 `region` 参数的销售查询工具，只允许 Agent 查询指定区域的商品排行，而不必向它开放任意 SQL。
+
+### 3. 创建 MCP Endpoint
+
+创建 `reports`、`operations` 等 Endpoint，分别选择允许暴露的自定义工具或预置工具，绑定需要的 MCP Apps，并设置认证方式。
+
+### 4. 调试并发布
+
+在工具编辑器的调试面板或 Playground 中输入参数、查看结果。确认草稿变更后发布新版本；出现问题时，可以从发布历史回滚。
+
+### 5. 连接 MCP 客户端
+
+发布后的 Endpoint 地址：
+
+```text
+http://127.0.0.1:8080/mcp/<workspace>/<endpoint>
+```
+
+启用 Token 认证的 Endpoint，需要在请求头中携带对应凭据：
+
+```http
+Authorization: Bearer <endpoint-token>
+```
+
+Endpoint Token、Workspace API Key 和浏览器管理员 Session 是三种独立凭据。
 
 ## 界面截图
 
+上方架构图用于快速理解产品定位，下面是 Studio 的实际界面。
+
 <table>
   <tr>
-    <td width="50%">
-      <img src="docs/images/studio-login.png" alt="超级管理员登录页面">
-      <br><sub><strong>超级管理员登录</strong> — Argon2id 密码哈希、HttpOnly 服务端 Session、CSRF 与可信 Origin 校验。</sub>
+    <td width="33%">
+      <img src="docs/images/studio-workspaces.png" alt="工作空间选择" width="100%">
+      <sub><strong>工作空间</strong><br>独立空间与生命周期管理。</sub>
     </td>
-    <td width="50%">
-      <img src="docs/images/studio-workspaces.png" alt="工作空间选择页面">
-      <br><sub><strong>工作空间选择</strong> — 展示资源数量、状态，支持创建、编辑、禁用、恢复和进入工作空间。</sub>
+    <td width="33%">
+      <img src="docs/images/studio-overview.png" alt="工作空间总览" width="100%">
+      <sub><strong>工作空间总览</strong><br>Endpoint 状态、调用情况和发布历史。</sub>
+    </td>
+    <td width="33%">
+      <img src="docs/images/studio-editor.png" alt="工具编辑器与调试台" width="100%">
+      <sub><strong>工具编辑器</strong><br>创建和调试参数化工具。</sub>
     </td>
   </tr>
   <tr>
-    <td width="50%">
-      <img src="docs/images/studio-overview.png" alt="工作空间总览仪表盘">
-      <br><sub><strong>工作空间总览</strong> — 在线 MCP 端点状态、调用趋势、发布历史与左上角工作空间切换器。</sub>
+    <td width="33%">
+      <img src="docs/images/studio-endpoint.png" alt="Endpoint 工具权限" width="100%">
+      <sub><strong>Endpoint 权限</strong><br>只暴露当前 Endpoint 需要的工具。</sub>
     </td>
-    <td width="50%">
-      <img src="docs/images/studio-ai-guide.png" alt="AI 开发指南页面">
-      <br><sub><strong>AI 开发指南</strong> — 复制 Management MCP 配置与 Coding Agent 提示词，内置 AI Development Skill。</sub>
+    <td width="33%">
+      <img src="docs/images/studio-ai-guide.png" alt="Coding Agent 开发指南" width="100%">
+      <sub><strong>AI 开发指南</strong><br>可复制的 Agent 配置和接入说明。</sub>
+    </td>
+    <td width="33%">
+      <img src="docs/images/studio-login.png" alt="超级管理员登录" width="100%">
+      <sub><strong>身份认证</strong><br>超级管理员登录与 Session 保护。</sub>
     </td>
   </tr>
 </table>
 
-## 核心功能
-
-| | |
-| :--- | :--- |
-| **超级管理员认证** <br> CLI 交互式初始化唯一管理员、Argon2id 密码哈希、服务端 Session、CSRF 与可信 Origin 校验、登录限流、Session 管理与密码重置。 | **多工作空间隔离** <br> 支持创建、编辑、禁用、恢复与切换工作空间；每个空间拥有独立的数据源、工具、App、端点、YAML、发布记录、审计日志和运行时。 |
-| **数据源管理** <br> 配置连接、测试连通性、浏览数据库 Schema。 | **可视化工具开发** <br> 编写参数化 SQL、Redis/Valkey 命令或 HTTP 工具。 |
-| **调试与 Playground** <br> 输入真实参数调试草稿、查看结果、验证已发布工具。 | **独立 MCP Endpoint** <br> 每个工作区支持多个端点，独立配置工具集合并签发端点凭据。 |
-| **MCP Apps** <br> 管理 UI Resource、绑定工具，在兼容的 MCP Host 中呈现界面。 | **动态发布与回滚** <br> 核对草稿变更、动态发布运行时配置、回滚历史版本。 |
-| **AI 开发指南** <br> 内置 Agent Skill 与 Management MCP，支持读取元数据、Schema、校验 YAML 并保存草稿。 | **Coding Agent Workspace API Key** <br> 绑定工作空间的受限 REST API Key，按 scope 开放 Schema 读取、草稿预览/写入和工具调试。 |
-| **工作空间禁用策略** <br> 禁用后停止对应 Runtime 和 MCP 端点、禁止管理写操作，同时保留数据和发布历史，可随时恢复。 | **私有化部署** <br> Go 单二进制内嵌前端，支持 SQLite 或 PostgreSQL 元数据。 |
-
-数据源示例：**PostgreSQL、MySQL、SQLite、Redis/Valkey、HTTP**。更多上游集成可参见 [Toolbox 原始文档](README.upstream.md)。
-
-## 工作原理
-
-在 **MCP 端点** 中创建 `reports`，只勾选 `top_products`。内置的 `list_tables` 和 `execute_sql` 保持关闭。发布后，客户端可以查询排行，但不能通过该端点列出数据库表或执行自定义 SQL。
-
-![reports 端点仅授权 top_products，未勾选列举表和任意 SQL 工具](docs/images/studio-endpoint.png)
-
-调试草稿会访问真实数据源，写入语句可能修改数据。草稿不会改变客户端正在使用的工具。核对变更并发布后，客户端才会看到新版本。详见[开发与架构指南](docs/STUDIO_DEVELOPMENT.md)。
-
 ## 快速开始
 
-准备 Go 1.27.4 或更高版本、Node.js 24 和 pnpm。Go 二进制会内嵌工作台前端，请先构建前端应用。
+### 环境要求
 
-```sh
+- Go **1.27.4+**
+- Node.js **24**
+- pnpm
+
+Studio 前端会被嵌入 Go 二进制，因此需要先构建 Web 前端。
+
+### 构建并启动
+
+```bash
 git clone https://github.com/redSun64/database-mcp-studio.git
 cd database-mcp-studio
+
+# 构建 Studio Web 前端
 cd web
 pnpm install --frozen-lockfile
 pnpm build
 cd ..
+
+# 构建 Go 服务端
 CGO_ENABLED=0 go build -o database-mcp-studio ./cmd/studio
 
-# 交互式创建唯一的超级管理员（密码至少 12 位，输入不回显）
+# 生成强随机主密钥；只生成一次，后续启动保持不变
+export TOOLBOX_STUDIO_MASTER_KEY="$(openssl rand -hex 32)"
+
+# 交互式创建唯一的超级管理员
 ./database-mcp-studio admin create
 
-# 启动 Studio；默认端口 8080，默认元数据库 toolbox-studio.db
+# 启动 Studio
 ./database-mcp-studio --address 127.0.0.1 --port 8080
 ```
 
-在 Windows PowerShell 中，将最后几行换成以下命令：
+Windows PowerShell：
 
 ```powershell
+cd web
+pnpm install --frozen-lockfile
+pnpm build
+cd ..
+
 $env:CGO_ENABLED = "0"
 go build -o database-mcp-studio.exe ./cmd/studio
-.\database-mcp-studio.exe admin create
-.\database-mcp-studio.exe --address 127.0.0.1 --port 8080
+
+# 只生成一次，并在之后的启动中继续使用这个值
+$env:TOOLBOX_STUDIO_MASTER_KEY = [guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N")
+
+./database-mcp-studio.exe admin create
+./database-mcp-studio.exe --address 127.0.0.1 --port 8080
 ```
 
-打开 [工作台](http://127.0.0.1:8080)，使用超级管理员账号登录，然后选择或创建工作空间。也可检查 [健康状态](http://127.0.0.1:8080/healthz)。
+打开 [http://127.0.0.1:8080](http://127.0.0.1:8080)，使用超级管理员账号登录，然后创建或选择工作空间。
 
-需要重置管理员密码时执行以下命令（会同时撤销全部现有 Session）：
+默认 Studio 元数据库为当前工作目录下的 `toolbox-studio.db`，它保存 Studio 配置，与工具访问的业务数据源相互独立。如需使用 PostgreSQL 存储 Studio 元数据，可配置 `--db-driver postgres` 和 `--db-dsn`；Admin CLI 使用 `--studio-db-driver` 和 `--studio-db-dsn` 指向同一个元数据库。
 
-```sh
-./database-mcp-studio admin reset-password
-```
+> **重要：** 请妥善备份 `TOOLBOX_STUDIO_MASTER_KEY`，并在服务重启后继续使用相同的值。丢失主密钥后，已加密的数据源凭据将无法解密。生产模式要求配置主密钥；不安全的开发回退密钥仅能在显式开启开发模式时使用。
 
-默认元数据库为当前目录下的 `toolbox-studio.db`，与工具访问的业务数据库相互独立。可通过 `--db-driver postgres` 和 `--db-dsn` 使用 PostgreSQL 存储元数据；Admin CLI 使用 `--studio-db-driver` / `--studio-db-dsn` 指向同一个数据库。
+## 工作空间与安全
 
-> [!WARNING]
-> **默认配置仅供显式本机开发：** 未设置 `TOOLBOX_STUDIO_MASTER_KEY` 时服务会拒绝启动；只有显式开启 `TOOLBOX_STUDIO_DEV_MODE=true` 或 `--studio-dev-mode` 才会使用开发回退密钥。管理 API 不再允许匿名访问，必须先初始化超级管理员并登录。配置好 TLS 和可信 Origin 之前，请将服务保持在回环地址或可信网络边界内。保存真实凭据前请阅读下方部署注意事项。
+- **每个实例一个超级管理员。** 不开放公开注册。通过 `admin create` 初始化管理员，通过 `admin reset-password` 重置密码。
+- **工作空间级资源隔离。** 每个工作空间独立管理数据源、工具、App、Endpoint、Key、审计记录、发布版本和运行时。
+- **凭据相互隔离。** 浏览器 Session、Endpoint Token 和 Coding Agent Workspace API Key 的权限范围不同，不能混用。
+- **管理面保护。** 浏览器认证使用服务端 Session、Argon2id 密码哈希、CSRF 校验和可信 Origin 校验。
+- **敏感配置加密。** 数据源和工具配置中的敏感字段使用 AES-256-GCM 加密存储，密钥由 `TOOLBOX_STUDIO_MASTER_KEY` 提供。
+- **仍需遵循最小权限原则。** 工具调试会访问真实数据源。建议使用最小权限数据库账号，查询类工具优先使用只读凭据，并在发布前检查 SQL 或其他执行内容。参数绑定本身不代表语句只读。
+- **Endpoint 权限显式配置。** MCP 客户端只能调用其连接的 Endpoint 被授权的工具，不要向不可信客户端开放任意执行工具。
 
-## 认证与工作空间
-
-- **每个实例只有一个超级管理员。** 不开放公开注册，也不提供创建用户的普通 HTTP API。使用 `admin create` 初始化，重复初始化会被数据库约束和事务拦截。
-- **浏览器 Session。** 登录后生成高熵随机 Session，数据库只保存 Hash；浏览器收到 `HttpOnly`、`SameSite=Lax` Cookie（HTTPS 或显式信任反向代理时带 `Secure`）。同时具备绝对过期和空闲过期；注销、修改密码和主动撤销立即生效。
-- **CSRF 与可信 Origin。** 基于 Session 的写操作要求 CSRF Token 和可信 `Origin`；CORS 不会将 `*` 与 Credentials 同时使用。只有显式配置 `--studio-trust-proxy-headers` 或 `TOOLBOX_STUDIO_TRUST_PROXY_HEADERS=true` 时才信任 `X-Forwarded-Proto`。
-- **认证 API。** `POST /api/v1/auth/login`、`POST /api/v1/auth/logout`、`GET /api/v1/auth/me`、`POST /api/v1/auth/change-password`、`GET /api/v1/auth/sessions`、`DELETE /api/v1/auth/sessions/{id}`。
-- **工作空间 API。** `GET/POST /api/v1/workspaces`、`GET/PATCH /api/v1/workspaces/{workspace}`、`POST /api/v1/workspaces/{workspace}/disable`、`POST /api/v1/workspaces/{workspace}/enable`。禁用会停止该空间 Runtime 和 MCP 端点并禁止管理写操作，但保留数据与发布历史；恢复时会从最近一次已发布版本重建 Runtime。
-- **Coding Agent Workspace API Key。** `GET/POST/DELETE /api/v1/workspaces/{workspace}/api-keys`。Key 仅属于一个工作空间，明文只展示一次、数据库只存 Hash，权限范围仅包含 `workspace:read`、`schema:read`、`draft:read`、`draft:preview`、`draft:write`、`tool:debug`，不能发布、删除、修改数据源凭据或读取端点 Token。
-- **业务 MCP 端点保持独立。** 外部 MCP 客户端仍通过 `/mcp/{workspace}/{endpoint}` 使用端点原有的 `token` 或 `none` 鉴权策略；Endpoint Token、Workspace API Key 与管理员 Session 完全分离。
-- **兼容与迁移。** 新迁移原位升级现有数据库，不删除旧表，保留已有 Source、Tool、App、Endpoint、Deployment、YAML 和端点 URL。`/api/v1/tenants/{tenant}` 保留为已弃用的工作空间资源兼容别名；`--studio-admin-token` / `TOOLBOX_STUDIO_ADMIN_TOKEN` 仅作为默认关闭的 Deprecated 兼容模式，空 Token 绝不会放行匿名访问。
-
-## 创建第一个 MCP 工具
-
-1. 使用超级管理员登录后创建标识为 `retail` 的工作空间并进入。添加 SQLite 数据源 `sales_db`，文件路径填 `./sales.db`。
-2. 在 **工具** 中新建参数化 SQL 工具 `top_products`。以下查询自带四条示例订单，无需建表。
-
-   ```sql
-   WITH orders(region, product, total) AS (
-     VALUES ('West', 'Desk lamp', 45),
-            ('West', 'Desk lamp', 35),
-            ('West', 'USB hub', 25),
-            ('East', 'Keyboard', 90)
-   )
-   SELECT product, COUNT(*) AS orders, SUM(total) AS revenue
-   FROM orders
-   WHERE region = ?1
-   GROUP BY product
-   ORDER BY revenue DESC
-   LIMIT 5
-   ```
-
-3. 添加字符串参数 `region`，对应 SQL 中的 `?1`。打开 **调试** 面板输入 `West`，点击 **运行测试**。应看到两行：Desk lamp（2 单，销售额 80）和 USB hub（1 单，销售额 25）。
-4. 保存工具，创建使用 Bearer Token 的端点 `reports`，仅授权 `top_products` 并签发端点凭据。核对变更后发布。
-5. 在 MCP 客户端连接 `http://127.0.0.1:8080/mcp/retail/reports`，使用端点凭据设置 Authorization 请求头。也可在 **端点调试** 中验证已发布版本。
-
-按 Ctrl/Cmd+S 保存草稿。按 Ctrl/Cmd+Enter 打开调试面板，面板已打开时会执行草稿。调试参数值不会随工具保存。输出字段预览最多采样 50 行，仅反映本次结果的 JSON 类型。
-
-<details>
-<summary><strong>工具编辑与数据库特定能力</strong></summary>
-
-- SQL 和其他语句使用同一文本编辑器，SQL 辅助功能可选。位置参数绑定按参数顺序，不猜测列名。
-- Redis / Valkey 使用 JSON 数组形式的命令参数，例如 `[["GET", "$key"]]`；HTTP 工具使用结构化配置字段。
-- 输出预览最多采样 50 行，只展示观察到的 JSON 类型，不是 MCP `outputSchema` 或数据库 Schema，也不会自动执行查询。
-- MySQL 和 PostgreSQL 在 **连接池** 中支持可选配置：`maxOpenConns`、`maxLifetimeSeconds`、`maxIdleSeconds`；MySQL 还支持 `maxIdleConns`。发布后的 Runtime 复用连接池，草稿调试和 Schema 检查会打开临时连接。
-- 端点权限中可为 MySQL / PostgreSQL 启用 `list_views`，按 `view_name`（PostgreSQL 还支持 `schema_name`）过滤，默认最多返回 50 条；PostgreSQL 包含物化视图。默认输出为紧凑模式，需要定义和属主等详细信息时传入 `output_format: "detailed"`。
-- MySQL / PostgreSQL 的 `list_tables` 默认使用紧凑输出，需要列、约束和索引信息时传入 `output_format: "detailed"`。
-
-</details>
+反向代理、TLS、CORS、密钥轮换和部署细节请参考 [Studio 开发指南](docs/STUDIO_DEVELOPMENT.md)。
 
 ## Coding Agent 接入（可选）
 
-业务 MCP 端点服务于已发布工具。Coding Agent 使用 **AI 开发指南** 页面和 [Management MCP + AI Development Skill 文档](docs/management-mcp.md)：
+Studio 提供可选的 Coding Agent 工作流：
 
-- 在 **AI 开发指南** 页面复制 `mcp.json` 和 Coding Agent 提示词；页面可生成工作空间 Agent Key，令牌只展示一次。
-- Agent Skill 源文件位于 `skills/studio/ai-development/SKILL.md`，Management MCP 的 `get_reference` 也会返回同一份内容。可将下载或复制的 `SKILL.md` 放到项目的 `.agents/skills/database-mcp-studio-ai-development/SKILL.md`，或已连接 MCP 的 Agent 直接调用 `get_reference` 读取。
-- Management MCP 提供工作空间元数据、Schema 读取、YAML 校验、保存草稿和受限工具调试；发布、删除、数据源凭据修改和正式发布仍由管理员人工确认。
-- 如需通过普通 REST API 自动化读取 Schema、预览和保存 Draft，可在 **设置** 中创建带权限范围的 **Workspace API Key**；API Key 不能发布、删除、修改数据源凭据或读取端点 Token。
+- **AI 开发指南** 页面提供可复制的连接配置和提示词。
+- 内置 Agent Skill 描述 Studio 元数据与草稿操作方式。
+- Management MCP 和受限 Workspace API Key 支持 Agent 读取 Schema、校验草稿、保存草稿及受控调试。
+- 发布、删除资源和修改数据源凭据不属于 Agent 的默认授权范围。
 
-## 部署注意事项
-
-- 保存真实连接信息前，设置并单独备份持久化的 `TOOLBOX_STUDIO_MASTER_KEY`。未配置或使用内置开发密钥时生产模式会拒绝启动。轮换密钥时先把旧密钥放入 `TOOLBOX_STUDIO_MASTER_KEY_PREVIOUS`（逗号分隔）再设置新主密钥，旧密文可继续解密并在下次保存时改用新主密钥重新加密；不要直接丢弃旧密钥。
-- 仅本机开发可显式使用 `TOOLBOX_STUDIO_DEV_MODE=true`（或 `--studio-dev-mode`）启用不安全回退密钥，禁止用于生产。
-- Studio 管理 API 不再允许匿名访问。首次使用前通过 CLI 交互式初始化唯一的超级管理员（`admin create`，密码至少 12 位且不回显），重置密码使用 `admin reset-password`。
-- 共享部署时配置明确的可信 Origin，不要将通配符 CORS 与 Credentials 同时使用；仅在可信反向代理后启用 `--studio-trust-proxy-headers`。
-- 使用最小权限的数据库账号和端点凭据，谨慎向不可信客户端开放任意 SQL 工具。调试和 Agent `test_tool` 会拒绝多语句及写/DDL SQL，并对 SQLite 启用 `query_only`、PostgreSQL 启用只读事务默认值；业务库仍必须配置只读账号。调试或发布 Agent 生成的 SQL 前请人工审查；参数绑定不等于只读语句，MySQL 等驱动仍需依赖只读账号保障。
-- 将服务保持在回环地址或可信部署边界内，共享使用前检查 TLS、CORS、访问控制和备份。元数据、导出文件、日志和快照均视为敏感数据，不要提交真实数据库、凭据或私有截图。
+接入方式和权限说明见 [Management MCP 文档](docs/management-mcp.md)。
 
 ## 文档
 
 | 文档 | 内容 |
 | --- | --- |
-| [Studio 开发指南](docs/STUDIO_DEVELOPMENT.md) | 架构、本地开发、认证、工作空间 API 及测试 |
-| [技术方案](docs/toolbox-studio-design.md) | 设计目标与路线，部分为规划功能 |
-| [管理 MCP](docs/management-mcp.md) | 可选的编码助手接入方式 |
+| [Studio 开发指南](docs/STUDIO_DEVELOPMENT.md) | 架构、本地开发、认证、工作空间 API 和测试 |
+| [技术方案](docs/toolbox-studio-design.md) | 设计目标与路线，规划中的功能会在文档中标识 |
+| [Management MCP](docs/management-mcp.md) | 可选的 Coding Agent 接入方式 |
 | [前端工作区](web/README.md) | 前端构建与开发 |
-| [Toolbox 原始文档](README.upstream.md) | 原始执行引擎、CLI 与 SDK |
+| [Toolbox 原始文档](README.upstream.md) | 上游 Toolbox 执行引擎、CLI 与 SDK 文档 |
 
 ## 技术栈
 
@@ -208,21 +248,28 @@ go build -o database-mcp-studio.exe ./cmd/studio
 
 ## 参与贡献
 
-欢迎提交 Bug、功能建议和 PR。可在 [Issues](https://github.com/redSun64/database-mcp-studio/issues) 中交流，并参考 [贡献指南](CONTRIBUTING.md)。请使用模拟数据，勿提交真实业务数据或凭据。
+欢迎提交 Bug、功能建议和 PR。可以在 [Issues](https://github.com/redSun64/database-mcp-studio/issues) 中交流，并参考 [贡献指南](CONTRIBUTING.md)。请使用模拟数据，不要提交真实业务数据或凭据。
 
-## 开发与许可
+## 开发
 
-```sh
-# 构建完后端和前端的测试
+```bash
+# 前端测试
 node --test web/studio/tests/*.test.mjs
+
+# Studio 与部分数据源测试
 CGO_ENABLED=0 go test ./internal/studio/... ./internal/sources/mysql ./internal/sources/postgres
+
 # 可选：在 Go 服务旁启动 Studio 前端开发服务器
 cd web && pnpm dev:studio
 ```
 
-Vite 开发服务器会将 API 请求代理到 8080 端口。更多命令请参见 [开发指南](docs/STUDIO_DEVELOPMENT.md) 和 [前端工作区](web/README.md)。
+Vite 开发服务器会将 API 请求代理到 8080 端口。更多内容请参考 [开发指南](docs/STUDIO_DEVELOPMENT.md) 和 [前端工作区](web/README.md)。
 
-本项目基于 [MCP Toolbox for Databases](https://github.com/googleapis/mcp-toolbox/tree/dafefcbc639f5c542e5641d2d37bcacf5e7380fb) 独立开发，**并非 Google 官方发布**。采用 [Apache-2.0](LICENSE) 许可，保留上游署名与版权声明。参见 [变更说明](MODIFICATIONS.md)。部分品牌图标来自 [Simple Icons](https://simpleicons.org/)（CC0），商标归各自所有者。
+## 许可与致谢
+
+本项目采用 [Apache-2.0](LICENSE) 许可，是基于 [googleapis/mcp-toolbox at dafefcb](https://github.com/googleapis/mcp-toolbox/tree/dafefcbc639f5c542e5641d2d37bcacf5e7380fb) 独立开发的分支，**并非 Google 官方发布**。项目保留上游模块路径和版权声明，并在其基础上增加 Studio 控制面。具体修改见 [MODIFICATIONS.md](MODIFICATIONS.md)。
+
+[source-icons.ts](web/studio/src/lib/source-icons.ts) 中的部分品牌图标来自 [Simple Icons](https://simpleicons.org/)（CC0），品牌名称和商标归各自所有者。
 
 ---
 
