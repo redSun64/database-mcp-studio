@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"strconv"
@@ -36,8 +37,11 @@ type ServerConfig struct {
 	DBDriver              string
 	DBDSN                 string
 	MasterKey             string
-	AdminToken            string
+	AdminToken            string // Deprecated: optional explicit legacy admin bearer token.
 	AllowedOrigins        []string
+	TrustProxyHeaders     bool
+	SessionTTL            time.Duration
+	SessionIdle           time.Duration
 	HttpMaxRequestBytes   int64
 	EnableDraftSpecs      bool
 	DisableExtensionCheck bool
@@ -77,6 +81,9 @@ func NewServer(ctx context.Context, cfg ServerConfig, logger log.Logger, inst *t
 	if cfg.AdminToken == "" {
 		cfg.AdminToken = os.Getenv("TOOLBOX_STUDIO_ADMIN_TOKEN")
 	}
+	if cfg.AdminToken != "" && logger != nil {
+		logger.WarnContext(ctx, "legacy admin token compatibility mode is DEPRECATED; use super-admin login sessions and workspace API keys instead")
+	}
 	managementToken := os.Getenv("TOOLBOX_STUDIO_MANAGEMENT_TOKEN")
 	managementTenant := os.Getenv("TOOLBOX_STUDIO_MANAGEMENT_TENANT")
 	if managementToken != "" || managementTenant != "" {
@@ -85,9 +92,19 @@ func NewServer(ctx context.Context, cfg ServerConfig, logger log.Logger, inst *t
 			return nil, errors.New("management MCP requires loopback IP, admin authentication, valid tenant and a separate management token of at least 32 characters")
 		}
 	}
-	if len(cfg.AllowedOrigins) == 0 {
-		cfg.AllowedOrigins = []string{"*"}
+	if cfg.SessionTTL <= 0 {
+		cfg.SessionTTL = 7 * 24 * time.Hour
 	}
+	if cfg.SessionIdle <= 0 {
+		cfg.SessionIdle = 30 * time.Minute
+	}
+	if v := strings.TrimSpace(os.Getenv("TOOLBOX_STUDIO_TRUST_PROXY_HEADERS")); v != "" {
+		switch strings.ToLower(v) {
+		case "1", "true", "yes":
+			cfg.TrustProxyHeaders = true
+		}
+	}
+	cfg.AllowedOrigins = trustedOrigins(cfg.AllowedOrigins, cfg.Address, cfg.Port)
 	if inst == nil {
 		var err error
 		inst, err = telemetry.CreateTelemetryInstrumentation(cfg.Version)
@@ -142,9 +159,9 @@ func NewServer(ctx context.Context, cfg ServerConfig, logger log.Logger, inst *t
 	r.Use(middleware.Recoverer)
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   cfg.AllowedOrigins,
-		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
+		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowCredentials: true,
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-API-Key", "X-CSRF-Token", "Mcp-Session-Id", "MCP-Protocol-Version"},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-API-Key", "X-CSRF-Token", "X-Studio-Version", "Mcp-Session-Id", "MCP-Protocol-Version"},
 		ExposedHeaders:   []string{"Mcp-Session-Id"},
 		MaxAge:           300,
 	}))
@@ -167,15 +184,20 @@ func NewServer(ctx context.Context, cfg ServerConfig, logger log.Logger, inst *t
 		agentHost = "127.0.0.1"
 	}
 	apiHandler := &router.APIHandler{
-		AgentEnabled:     cfg.AdminToken != "" || net.ParseIP(cfg.Address).IsLoopback(),
-		ManagementTenant: managementTenant,
-		ManagementURL:    "http://" + net.JoinHostPort(agentHost, strconv.Itoa(cfg.Port)) + router.ManagementPath,
-		AdminToken:       cfg.AdminToken,
-		Store:            st,
-		Cipher:           cipher,
-		RuntimeMgr:       rtMgr,
-		Logger:           logger,
-		Instrumentation:  inst,
+		AgentEnabled:      cfg.AdminToken != "" || net.ParseIP(cfg.Address).IsLoopback(),
+		ManagementTenant:  managementTenant,
+		ManagementURL:     "http://" + net.JoinHostPort(agentHost, strconv.Itoa(cfg.Port)) + router.ManagementPath,
+		AdminToken:        cfg.AdminToken,
+		TrustedOrigins:    cfg.AllowedOrigins,
+		TrustProxyHeaders: cfg.TrustProxyHeaders,
+		SessionTTL:        cfg.SessionTTL,
+		SessionIdle:       cfg.SessionIdle,
+		LoginLimiter:      router.NewLoginLimiter(),
+		Store:             st,
+		Cipher:            cipher,
+		RuntimeMgr:        rtMgr,
+		Logger:            logger,
+		Instrumentation:   inst,
 	}
 
 	if managementToken != "" {
@@ -278,6 +300,44 @@ func (s *StudioServer) Shutdown(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func trustedOrigins(configured []string, address string, port int) []string {
+	out := make([]string, 0, len(configured)+4)
+	seen := map[string]bool{}
+	add := func(raw string) {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || u.Scheme == "" || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return
+		}
+		normalized := strings.ToLower(u.Scheme + "://" + u.Host)
+		if normalized == "*" || seen[normalized] {
+			return
+		}
+		seen[normalized] = true
+		out = append(out, normalized)
+	}
+	for _, raw := range configured {
+		if strings.TrimSpace(raw) == "*" {
+			continue // Wildcard is never paired with credentials.
+		}
+		add(raw)
+	}
+	if len(out) == 0 {
+		host := net.ParseIP(address)
+		if host == nil || host.IsLoopback() {
+			h := "127.0.0.1"
+			if address != "" && (address == "localhost" || host != nil) {
+				h = address
+			}
+			if h == "::" || h == "0.0.0.0" {
+				h = "127.0.0.1"
+			}
+			add("http://" + net.JoinHostPort(h, strconv.Itoa(port)))
+			add("http://" + net.JoinHostPort("localhost", strconv.Itoa(port)))
+		}
+	}
+	return out
 }
 
 func newSPAHandler(distFS fs.FS) http.HandlerFunc {

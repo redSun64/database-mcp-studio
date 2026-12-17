@@ -2,9 +2,10 @@ package store
 
 import (
 	"context"
+	"time"
+
 	"github.com/google/uuid"
 	"gorm.io/gorm/clause"
-	"time"
 )
 
 type AgentKey struct {
@@ -30,7 +31,14 @@ func (s *Store) IssueAgentKey(ctx context.Context, id, name, source string) (str
 	return raw, s.db.WithContext(ctx).Create(&key).Error
 }
 func (s *Store) RevokeAgentKey(ctx context.Context, id, key string) error {
-	return s.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", id, key).Delete(&AgentKey{}).Error
+	res := s.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", id, key).Delete(&AgentKey{})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 func (s *Store) AuthenticateAgent(ctx context.Context, id, raw string) (AgentKey, error) {
 	var key AgentKey

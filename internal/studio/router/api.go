@@ -3,7 +3,6 @@ package router
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,96 +31,125 @@ import (
 
 // APIHandler serves the Studio control-plane REST API under /api/v1.
 type APIHandler struct {
-	uploads          uploadTickets
-	AgentEnabled     bool
-	ManagementTenant string
-	ManagementURL    string
-	AdminToken       string
-	Store            *store.Store
-	Cipher           *crypto.Cipher
-	RuntimeMgr       *runtime.TenantRuntimeManager
-	Logger           log.Logger
-	Instrumentation  *telemetry.Instrumentation
+	uploads           uploadTickets
+	AgentEnabled      bool
+	ManagementTenant  string
+	ManagementURL     string
+	AdminToken        string
+	TrustedOrigins    []string
+	TrustProxyHeaders bool
+	SessionTTL        time.Duration
+	SessionIdle       time.Duration
+	LoginLimiter      *LoginLimiter
+	Store             *store.Store
+	Cipher            *crypto.Cipher
+	RuntimeMgr        *runtime.TenantRuntimeManager
+	Logger            log.Logger
+	Instrumentation   *telemetry.Instrumentation
 }
 
 // Router returns the chi router for /api/v1.
 func (h *APIHandler) Router() chi.Router {
 	r := chi.NewRouter()
-	r.Use(h.adminAuthMiddleware)
+	r.Post("/auth/login", h.login)
+	r.Group(func(r chi.Router) {
+		r.Use(h.authMiddleware)
 
-	r.Get("/meta/schemas", h.getMetaSchemas)
-	r.Get("/meta/management-mcp", h.managementStatus)
-	r.Get("/tenants", h.listTenants)
-	r.Post("/tenants", h.createTenant)
+		r.Get("/auth/me", h.authMe)
+		r.Post("/auth/logout", h.logout)
+		r.Post("/auth/change-password", h.changePassword)
+		r.Get("/auth/sessions", h.listSessions)
+		r.Delete("/auth/sessions/{id}", h.revokeSession)
 
-	r.Route("/tenants/{tenant}", func(r chi.Router) {
-		r.Get("/", h.getTenant)
-		r.Get("/draft", h.workspaceDraft)
-		r.Post("/draft", h.workspaceDraft)
-		r.Get("/agents", h.agentKeys)
-		r.Post("/agents", h.agentKeys)
-		r.Delete("/agents/{id}", h.agentKeys)
+		r.Group(func(r chi.Router) {
+			r.Use(requireAdmin)
+			r.Get("/meta/schemas", h.getMetaSchemas)
+			r.Get("/skills/ai-development", h.getAIDevelopmentSkill)
+			r.Get("/meta/management-mcp", h.managementStatus)
+			r.Get("/workspaces", h.listWorkspaces)
+			r.Post("/workspaces", h.createWorkspace)
+			r.Get("/tenants", h.listTenants)
+			r.Post("/tenants", h.createTenant)
+		})
 
-		r.Get("/sources", h.listSources)
-		r.Post("/sources", h.upsertSource)
-		r.Post("/sources/test", h.testSource)
-		r.Post("/sources/{name}/test", h.testStoredSource)
-		r.Get("/sources/{name}/schema", h.getSourceSchema)
-		r.Delete("/sources/{name}", h.deleteSource)
+		r.Route("/workspaces/{workspace}", func(r chi.Router) {
+			r.Use(h.workspaceAccessMiddleware("workspace"))
+			r.Get("/", h.getWorkspace)
+			r.With(requireAdmin).Patch("/", h.updateWorkspace)
+			r.With(requireAdmin).Post("/disable", h.disableWorkspace)
+			r.With(requireAdmin).Post("/enable", h.enableWorkspace)
+			r.With(requireAdmin).Get("/api-keys", h.listWorkspaceAPIKeys)
+			r.With(requireAdmin).Post("/api-keys", h.createWorkspaceAPIKey)
+			r.With(requireAdmin).Delete("/api-keys/{id}", h.revokeWorkspaceAPIKey)
+			h.registerWorkspaceResources(r)
+		})
 
-		r.Get("/tools", h.listTools)
-		r.Post("/tools", h.upsertTool)
-		r.Post("/tools/debug", h.debugTool)
-		r.Delete("/tools/{name}", h.deleteTool)
-
-		r.Get("/apps", h.listApps)
-		r.Post("/apps", h.upsertApp)
-		r.Delete("/apps/{name}", h.deleteApp)
-
-		r.Get("/endpoints", h.listEndpoints)
-		r.Post("/endpoints", h.upsertEndpoint)
-		r.Delete("/endpoints/{slug}", h.deleteEndpoint)
-		r.Post("/endpoints/{slug}/playground", h.playgroundEndpoint)
-
-		r.Get("/endpoints/{slug}/tokens", h.listTokens)
-		r.Post("/endpoints/{slug}/tokens", h.createToken)
-		r.Delete("/endpoints/{slug}/tokens/{tokenId}", h.revokeToken)
-
-		r.Post("/publish", h.publishTenant)
-		r.Post("/rollback", h.rollbackTenant)
-		r.Get("/deployments", h.listDeployments)
-		r.Get("/export-yaml", h.exportYAML)
-		r.Post("/import-yaml", h.importYAML)
-		r.Get("/audit-logs", h.listAuditLogs)
-		r.Get("/agent-guide", h.getAgentGuide)
+		// Deprecated compatibility alias: /api/v1/tenants/{tenant} -> workspace resources.
+		r.Route("/tenants/{tenant}", func(r chi.Router) {
+			r.Use(h.workspaceAccessMiddleware("tenant"))
+			r.Get("/", h.getTenant)
+			h.registerWorkspaceResources(r)
+		})
 	})
 	return r
 }
 
-func (h *APIHandler) adminAuthMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if h.AdminToken == "" {
-			next.ServeHTTP(w, r)
-			return
-		}
-		tok := extractBearerOrAPIKey(r.Header)
-		if subtle.ConstantTimeCompare([]byte(tok), []byte(h.AdminToken)) != 1 {
-			writeError(w, r, http.StatusUnauthorized, "unauthorized studio admin request")
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
+func (h *APIHandler) registerWorkspaceResources(r chi.Router) {
+	r.Get("/draft", h.workspaceDraft)
+	r.Post("/draft", h.workspaceDraft)
+	r.Get("/agents", h.agentKeys)
+	r.Post("/agents", h.agentKeys)
+	r.Delete("/agents/{id}", h.agentKeys)
+
+	r.Get("/sources", h.listSources)
+	r.Post("/sources", h.upsertSource)
+	r.Post("/sources/test", h.testSource)
+	r.Post("/sources/{name}/test", h.testStoredSource)
+	r.Get("/sources/{name}/schema", h.getSourceSchema)
+	r.Delete("/sources/{name}", h.deleteSource)
+
+	r.Get("/tools", h.listTools)
+	r.Post("/tools", h.upsertTool)
+	r.Post("/tools/debug", h.debugTool)
+	r.Delete("/tools/{name}", h.deleteTool)
+
+	r.Get("/apps", h.listApps)
+	r.Post("/apps", h.upsertApp)
+	r.Delete("/apps/{name}", h.deleteApp)
+
+	r.Get("/endpoints", h.listEndpoints)
+	r.Post("/endpoints", h.upsertEndpoint)
+	r.Delete("/endpoints/{slug}", h.deleteEndpoint)
+	r.Post("/endpoints/{slug}/playground", h.playgroundEndpoint)
+
+	r.Get("/endpoints/{slug}/tokens", h.listTokens)
+	r.Post("/endpoints/{slug}/tokens", h.createToken)
+	r.Delete("/endpoints/{slug}/tokens/{tokenId}", h.revokeToken)
+
+	r.Post("/publish", h.publishTenant)
+	r.Post("/rollback", h.rollbackTenant)
+	r.Get("/deployments", h.listDeployments)
+	r.Get("/export-yaml", h.exportYAML)
+	r.Post("/import-yaml", h.importYAML)
+	r.Get("/audit-logs", h.listAuditLogs)
 }
 
 func (h *APIHandler) resolveTenant(w http.ResponseWriter, r *http.Request) (store.Tenant, bool) {
-	slug := chi.URLParam(r, "tenant")
+	slug := chi.URLParam(r, "workspace")
+	if slug == "" {
+		slug = chi.URLParam(r, "tenant")
+	}
 	t, err := h.Store.GetTenantBySlug(r.Context(), slug)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, r, http.StatusNotFound, fmt.Sprintf("tenant %q not found", slug))
+			writeError(w, r, http.StatusNotFound, fmt.Sprintf("workspace %q not found", slug))
 			return store.Tenant{}, false
 		}
 		writeError(w, r, http.StatusInternalServerError, err.Error())
+		return store.Tenant{}, false
+	}
+	if isWriteMethod(r.Method) && t.Status != store.TenantStatusActive {
+		writeError(w, r, http.StatusForbidden, "workspace is disabled")
 		return store.Tenant{}, false
 	}
 	return t, true
@@ -521,7 +549,7 @@ func (h *APIHandler) playgroundEndpoint(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	slug := chi.URLParam(r, "slug")
-	rt, ok := h.RuntimeMgr.Acquire(t.Slug)
+	rt, ok := h.RuntimeMgr.Acquire(t.ID)
 	if !ok {
 		writeError(w, r, http.StatusNotFound, "tenant has no active published runtime")
 		return
@@ -620,6 +648,30 @@ func (h *APIHandler) upsertTool(w http.ResponseWriter, r *http.Request) {
 	if _, err := server.UnmarshalYAMLToolConfig(r.Context(), req.Name, valMap); err != nil {
 		writeError(w, r, http.StatusBadRequest, fmt.Sprintf("invalid tool config: %v", err))
 		return
+	}
+	if req.SourceName != "" {
+		if _, err := h.Store.GetSource(r.Context(), t.ID, req.SourceName); err != nil {
+			writeError(w, r, http.StatusBadRequest, "source does not belong to this workspace")
+			return
+		}
+	}
+	if req.UIResourceName != "" {
+		found := false
+		appsList, err := h.Store.ListApps(r.Context(), t.ID)
+		if err != nil {
+			writeStoreErr(w, r, err)
+			return
+		}
+		for _, a := range appsList {
+			if a.Name == req.UIResourceName {
+				found = true
+				break
+			}
+		}
+		if !found {
+			writeError(w, r, http.StatusBadRequest, "app does not belong to this workspace")
+			return
+		}
 	}
 
 	cfgBytes, _ := json.Marshal(req.Config)
@@ -774,6 +826,42 @@ func (h *APIHandler) upsertEndpoint(w http.ResponseWriter, r *http.Request) {
 	enabled := true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
+	}
+	toolsInWorkspace, err := h.Store.ListTools(r.Context(), t.ID)
+	if err != nil {
+		writeStoreErr(w, r, err)
+		return
+	}
+	toolSet := make(map[string]bool, len(toolsInWorkspace))
+	for _, tool := range toolsInWorkspace {
+		toolSet[tool.Name] = true
+	}
+	for _, name := range req.ToolNames {
+		if !toolSet[name] {
+			writeError(w, r, http.StatusBadRequest, fmt.Sprintf("tool %q does not belong to this workspace", name))
+			return
+		}
+	}
+	appsInWorkspace, err := h.Store.ListApps(r.Context(), t.ID)
+	if err != nil {
+		writeStoreErr(w, r, err)
+		return
+	}
+	appSet := make(map[string]bool, len(appsInWorkspace))
+	for _, app := range appsInWorkspace {
+		appSet[app.Name] = true
+	}
+	for _, name := range req.AppNames {
+		if !appSet[name] {
+			writeError(w, r, http.StatusBadRequest, fmt.Sprintf("app %q does not belong to this workspace", name))
+			return
+		}
+	}
+	for _, pb := range req.PrebuiltTools {
+		if _, err := h.Store.GetSource(r.Context(), t.ID, pb.SourceName); err != nil {
+			writeError(w, r, http.StatusBadRequest, fmt.Sprintf("source %q does not belong to this workspace", pb.SourceName))
+			return
+		}
 	}
 	saved, err := saveRow(r, h.Store, t.ID, "endpoint", strings.TrimSpace(req.Slug), func(tx *store.Store) (store.Endpoint, error) {
 		return tx.UpsertEndpoint(r.Context(), t.ID, store.Endpoint{
@@ -950,34 +1038,44 @@ func (h *APIHandler) publishSnapshot(ctx context.Context, tenantID string, snap 
 		nextVersion = deps[0].Version + 1
 	}
 
+	actor := actorFromContext(ctx)
+	if actor == "" {
+		actor = "api"
+	}
+	var actorUserID string
+	if p, ok := principalFromContext(ctx); ok && p.Kind == "admin" {
+		actorUserID = p.User.ID
+	}
 	if _, err := h.RuntimeMgr.Publish(ctx, snap, nextVersion); err != nil {
-		failedDep, recErr := h.Store.RecordDeployment(ctx, tenantID, snap, store.DeploymentStatusFailed, err.Error(), "api")
+		failedDep, recErr := h.Store.RecordDeployment(ctx, tenantID, snap, store.DeploymentStatusFailed, err.Error(), actor)
 		if recErr == nil {
 			_ = h.Store.AppendAuditLog(ctx, store.AuditLog{
-				TenantID:   tenantID,
-				Actor:      "api",
-				Action:     "deployment.publish",
-				TargetType: "deployment",
-				TargetID:   failedDep.ID,
-				Status:     "failed",
-				DurationMs: time.Since(start).Milliseconds(),
+				TenantID:    tenantID,
+				Actor:       actor,
+				ActorUserID: actorUserID,
+				Action:      "deployment.publish",
+				TargetType:  "deployment",
+				TargetID:    failedDep.ID,
+				Status:      "failed",
+				DurationMs:  time.Since(start).Milliseconds(),
 			})
 		}
 		return failedDep, err
 	}
 
-	dep, err := h.Store.RecordDeployment(ctx, tenantID, snap, store.DeploymentStatusPublished, message, "api")
+	dep, err := h.Store.RecordDeployment(ctx, tenantID, snap, store.DeploymentStatusPublished, message, actor)
 	if err != nil {
 		return store.Deployment{}, err
 	}
 	_ = h.Store.AppendAuditLog(ctx, store.AuditLog{
-		TenantID:   tenantID,
-		Actor:      "api",
-		Action:     "deployment.publish",
-		TargetType: "deployment",
-		TargetID:   dep.ID,
-		Status:     "ok",
-		DurationMs: time.Since(start).Milliseconds(),
+		TenantID:    tenantID,
+		Actor:       actor,
+		ActorUserID: actorUserID,
+		Action:      "deployment.publish",
+		TargetType:  "deployment",
+		TargetID:    dep.ID,
+		Status:      "ok",
+		DurationMs:  time.Since(start).Milliseconds(),
 	})
 	return dep, nil
 }
@@ -1098,125 +1196,6 @@ func (h *APIHandler) listAuditLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	render.JSON(w, r, map[string]any{"items": items})
-}
-
-func (h *APIHandler) getAgentGuide(w http.ResponseWriter, r *http.Request) {
-	t, ok := h.resolveTenant(w, r)
-	if !ok {
-		return
-	}
-	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-		scheme = "https"
-	}
-	host := r.Host
-	if host == "" {
-		host = "127.0.0.1:8080"
-	}
-	origin := fmt.Sprintf("%s://%s", scheme, host)
-	base := fmt.Sprintf("%s/api/v1/tenants/%s", origin, t.Slug)
-
-	sources, _ := h.Store.ListSources(r.Context(), t.ID)
-	tools, _ := h.Store.ListTools(r.Context(), t.ID)
-	appsList, _ := h.Store.ListApps(r.Context(), t.ID)
-	endpoints, _ := h.Store.ListEndpoints(r.Context(), t.ID)
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "# Database MCP Studio — API Guide for Agents & Developers\n\n")
-	fmt.Fprintf(&b, "- **Studio Origin**: `%s`\n", origin)
-	fmt.Fprintf(&b, "- **Workspace (Tenant)**: `%s` (%s)\n", t.Slug, t.Name)
-	fmt.Fprintf(&b, "- **Workspace API Base**: `%s`\n", base)
-	if h.AdminToken != "" {
-		fmt.Fprintf(&b, "- **Authentication**: Required — pass `Authorization: Bearer <TOOLBOX_STUDIO_ADMIN_TOKEN>`\n")
-	} else {
-		fmt.Fprintf(&b, "- **Authentication**: None required on this local Studio instance\n")
-	}
-
-	fmt.Fprintf(&b, "\n## Current Workspace Inventory\n\n")
-	if len(sources) == 0 {
-		fmt.Fprintf(&b, "- **Sources**: (none yet)\n")
-	} else {
-		fmt.Fprintf(&b, "- **Sources (%d)**: ", len(sources))
-		for i, s := range sources {
-			if i > 0 {
-				b.WriteString(", ")
-			}
-			fmt.Fprintf(&b, "`%s` (%s)", s.Name, s.Type)
-		}
-		b.WriteString("\n")
-	}
-	fmt.Fprintf(&b, "- **Tools**: %d | **MCP-App Resources**: %d | **Endpoints**: %d\n", len(tools), len(appsList), len(endpoints))
-
-	fmt.Fprintf(&b, "\n## Standard Workflow\n\n")
-	fmt.Fprintf(&b, "1. Discover supported source/tool schemas: `GET %s/api/v1/meta/schemas`\n", origin)
-	fmt.Fprintf(&b, "2. List or create data sources: `GET %s/sources`, `POST %s/sources`, `POST %s/sources/{name}/test`\n", base, base, base)
-	fmt.Fprintf(&b, "3. Introspect live DB tables & columns: `GET %s/sources/{name}/schema`\n", base)
-	fmt.Fprintf(&b, "4. Create/update parameterized tools: `POST %s/tools`\n", base)
-	fmt.Fprintf(&b, "5. Live-test any tool before publishing: `POST %s/tools/debug`\n", base)
-	fmt.Fprintf(&b, "6. Upload self-contained HTML MCP-App (no path needed): `POST %s/apps`\n", base)
-	fmt.Fprintf(&b, "7. Group tools & apps into an MCP endpoint: `POST %s/endpoints`\n", base)
-	fmt.Fprintf(&b, "8. Publish workspace changes live: `POST %s/publish`\n", base)
-
-	fmt.Fprintf(&b, "\n## REST API Reference\n\n")
-	fmt.Fprintf(&b, "| Method | Endpoint | Purpose |\n")
-	fmt.Fprintf(&b, "| --- | --- | --- |\n")
-	fmt.Fprintf(&b, "| GET | `/api/v1/meta/schemas` | Supported source/tool types and field schemas |\n")
-	fmt.Fprintf(&b, "| GET | `/api/v1/tenants/%s/sources` | List configured data sources (secrets redacted) |\n", t.Slug)
-	fmt.Fprintf(&b, "| POST | `/api/v1/tenants/%s/sources` | Create or update a data source |\n", t.Slug)
-	fmt.Fprintf(&b, "| POST | `/api/v1/tenants/%s/sources/{name}/test` | Test connectivity for a saved source |\n", t.Slug)
-	fmt.Fprintf(&b, "| GET | `/api/v1/tenants/%s/sources/{name}/schema` | Introspect database tables and columns |\n", t.Slug)
-	fmt.Fprintf(&b, "| GET | `/api/v1/tenants/%s/tools` | List custom tools |\n", t.Slug)
-	fmt.Fprintf(&b, "| POST | `/api/v1/tenants/%s/tools` | Create or update a parameterized tool |\n", t.Slug)
-	fmt.Fprintf(&b, "| POST | `/api/v1/tenants/%s/tools/debug` | Execute tool live with test arguments |\n", t.Slug)
-	fmt.Fprintf(&b, "| GET | `/api/v1/tenants/%s/apps` | List MCP-App resources |\n", t.Slug)
-	fmt.Fprintf(&b, "| POST | `/api/v1/tenants/%s/apps` | Create/update self-contained HTML MCP-App directly via JSON |\n", t.Slug)
-	fmt.Fprintf(&b, "| GET | `/api/v1/tenants/%s/endpoints` | List MCP endpoints |\n", t.Slug)
-	fmt.Fprintf(&b, "| POST | `/api/v1/tenants/%s/endpoints` | Create or update MCP endpoint (`toolNames`, `appNames`, `authMode`) |\n", t.Slug)
-	fmt.Fprintf(&b, "| POST | `/api/v1/tenants/%s/endpoints/{slug}/tokens` | Issue Bearer token for token-protected endpoint |\n", t.Slug)
-	fmt.Fprintf(&b, "| GET | `/api/v1/tenants/%s/draft` | Export full YAML draft and `revision` |\n", t.Slug)
-	fmt.Fprintf(&b, "| POST | `/api/v1/tenants/%s/draft?preview=false` | Validate & merge/replace YAML (`path` omitted defaults to `./ui/<name>.html`) |\n", t.Slug)
-	fmt.Fprintf(&b, "| POST | `/api/v1/tenants/%s/publish` | Validate and hot-publish workspace to `/mcp/%s/{slug}` |\n", t.Slug, t.Slug)
-
-	fmt.Fprintf(&b, "\n## Payload Examples\n\n")
-	fmt.Fprintf(&b, "### 1. Create a Parameterized Tool (`POST /tools`)\n\n```json\n")
-	fmt.Fprintf(&b, `{
-  "name": "orders_by_category",
-  "type": "sqlite-sql",
-  "sourceName": "sales_db",
-  "description": "Query recent orders filtered by category. Call when user asks for category order details.",
-  "uiResourceName": "sales_dashboard",
-  "config": {
-    "statement": "SELECT id, customer, amount, created_at FROM orders WHERE category = ?1 ORDER BY id DESC LIMIT ?2",
-    "parameters": [
-      { "name": "category", "type": "string", "description": "Category name" },
-      { "name": "limit", "type": "integer", "description": "Max rows", "default": 20 }
-    ]
-  },
-  "enabled": true
-}`)
-	fmt.Fprintf(&b, "\n```\n\n### 2. Upload Self-Contained HTML MCP-App (`POST /apps`)\n\n```json\n")
-	fmt.Fprintf(&b, `{
-  "name": "sales_dashboard",
-  "type": "html",
-  "mimeType": "text/html;profile=mcp-app",
-  "content": "<!doctype html><html>...</html>",
-  "enabled": true
-}`)
-	fmt.Fprintf(&b, "\n```\n\n### 3. Bind Tools & Apps to Endpoint and Publish (`POST /endpoints` + `POST /publish`)\n\n```json\n")
-	fmt.Fprintf(&b, `{
-  "slug": "analytics",
-  "name": "Analytics MCP",
-  "description": "Sales analytics tools and interactive UI",
-  "toolNames": ["orders_by_category"],
-  "appNames": ["sales_dashboard"],
-  "authMode": "public",
-  "enabled": true
-}`)
-	fmt.Fprintf(&b, "\n```\n")
-
-	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = io.WriteString(w, b.String())
 }
 
 func writeStoreErr(w http.ResponseWriter, r *http.Request, err error) {

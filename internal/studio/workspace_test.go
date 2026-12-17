@@ -73,10 +73,16 @@ func TestWorkspaceAgent(t *testing.T) {
 			t.Fatalf("%s: %s", name, text)
 		}
 		out := payload{}
-		if !fail && json.Unmarshal([]byte(text), &out) != nil {
+		if !fail && name == "get_reference" {
+			out["text"] = text
+		} else if !fail && json.Unmarshal([]byte(text), &out) != nil {
 			t.Fatal(name)
 		}
 		return out
+	}
+	skillRef := call("get_reference", payload{}, false)
+	if !strings.Contains(skillRef["text"].(string), "database-mcp-studio-ai-development") {
+		t.Fatal("get_reference did not return embedded AI development Skill")
 	}
 	initial := call("get_yaml", payload{}, false)
 	if strings.Contains(initial["yaml"].(string), "orders.db") {

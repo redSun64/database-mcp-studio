@@ -84,7 +84,7 @@ func TestManagerHotSwapDrainsAndClosesOldSources(t *testing.T) {
 	}
 
 	// Simulate an active in-flight request holding rt1.
-	held, ok := mgr.Acquire("acme")
+	held, ok := mgr.Acquire("t1")
 	if !ok || held != rt1 {
 		t.Fatalf("Acquire v1 failed")
 	}
@@ -137,7 +137,7 @@ func TestManagerHotSwapDrainsAndClosesOldSources(t *testing.T) {
 	if _, err := mgr.Publish(ctx, badSnap, 3); err == nil {
 		t.Fatalf("expected failed publish on missing source")
 	}
-	current, ok := mgr.Acquire("acme")
+	current, ok := mgr.Acquire("t1")
 	if !ok || current.Version != 2 {
 		t.Fatalf("expected live runtime to stay at v2 after failed publish")
 	}

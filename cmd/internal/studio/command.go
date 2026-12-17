@@ -17,10 +17,11 @@ import (
 
 // Options holds Studio-specific CLI flags.
 type Options struct {
-	DBDriver   string
-	DBDSN      string
-	MasterKey  string
-	AdminToken string
+	DBDriver          string
+	DBDSN             string
+	MasterKey         string
+	AdminToken        string
+	TrustProxyHeaders bool
 }
 
 // AttachFlags binds Studio flags onto the given FlagSet.
@@ -28,7 +29,8 @@ func AttachFlags(flags *pflag.FlagSet, opts *Options) {
 	flags.StringVar(&opts.DBDriver, "studio-db-driver", "sqlite", "Studio metadata database driver (sqlite or postgres).")
 	flags.StringVar(&opts.DBDSN, "studio-db-dsn", "toolbox-studio.db", "Studio metadata database DSN or SQLite file path.")
 	flags.StringVar(&opts.MasterKey, "studio-master-key", "", "Master encryption key for stored source secrets (or set TOOLBOX_STUDIO_MASTER_KEY).")
-	flags.StringVar(&opts.AdminToken, "studio-admin-token", "", "Bearer token protecting /api/v1 control-plane APIs (or set TOOLBOX_STUDIO_ADMIN_TOKEN).")
+	flags.StringVar(&opts.AdminToken, "studio-admin-token", "", "Deprecated: optional legacy admin bearer token for /api/v1 compatibility (or set TOOLBOX_STUDIO_ADMIN_TOKEN). Defaults to disabled.")
+	flags.BoolVar(&opts.TrustProxyHeaders, "studio-trust-proxy-headers", false, "Trust X-Forwarded-Proto from a configured reverse proxy for HTTPS cookie flags and origin checks.")
 }
 
 // NewCommand creates the `studio` CLI subcommand.
@@ -84,6 +86,7 @@ func Run(cmd *cobra.Command, baseOpts *internal.ToolboxOptions, studioOpts *Opti
 		DBDSN:                 studioOpts.DBDSN,
 		MasterKey:             studioOpts.MasterKey,
 		AdminToken:            studioOpts.AdminToken,
+		TrustProxyHeaders:     studioOpts.TrustProxyHeaders,
 		AllowedOrigins:        baseOpts.Cfg.AllowedOrigins,
 		HttpMaxRequestBytes:   baseOpts.Cfg.HttpMaxRequestBytes,
 		EnableDraftSpecs:      baseOpts.Cfg.EnableDraftSpecs,

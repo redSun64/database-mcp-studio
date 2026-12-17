@@ -14,6 +14,7 @@ import (
 
 	"github.com/googleapis/mcp-toolbox/internal/server"
 	"github.com/googleapis/mcp-toolbox/internal/studio/store"
+	skillspkg "github.com/googleapis/mcp-toolbox/skills"
 )
 
 type object = map[string]any
@@ -31,6 +32,7 @@ func managementTools() []object {
 		"required":   []string{"name", "sourceName", "description", "statement"}}
 	empty := object{"type": "object", "properties": object{}, "additionalProperties": false}
 	return []object{
+		{"name": "get_reference", "description": "Read the Database MCP Studio AI development Skill and workflow rules.", "inputSchema": empty},
 		{"name": "list_sources", "description": "List source names and types in the configured workspace. No credentials.", "inputSchema": empty},
 		{"name": "list_tools", "description": "List draft tool names, types and source names. No SQL or configuration.", "inputSchema": empty},
 		{"name": "validate_tool", "description": "Check the SQL tool configuration without executing SQL or writing a draft.", "inputSchema": schema},
@@ -137,11 +139,17 @@ func serveAgentRPC(w http.ResponseWriter, r *http.Request, tools []object, callT
 
 func runManagementTool(ctx context.Context, st *store.Store, slug, name string, args json.RawMessage) (any, error) {
 	tenant, err := st.GetTenantBySlug(ctx, slug)
-	if err != nil {
+	if err != nil || tenant.Status != store.TenantStatusActive {
 		return nil, errors.New("workspace unavailable")
 	}
 	list := []object{}
 	switch name {
+	case "get_reference":
+		var empty struct{}
+		if len(args) > 0 && strictArgs(args, &empty) != nil {
+			return nil, errors.New("no arguments expected")
+		}
+		return skillspkg.AIDevelopmentSkill(), nil
 	case "list_sources", "list_tools":
 		var empty struct{}
 		if len(args) > 0 && strictArgs(args, &empty) != nil {

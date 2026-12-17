@@ -34,6 +34,7 @@ type Edit struct {
 	ConfirmDelete bool              `json:"confirmDelete"`
 	Files         map[string]string `json:"-"`
 	Actor         string            `json:"-"`
+	Agent         bool              `json:"-"`
 }
 
 func Revision(s store.TenantSnapshot) string {
@@ -163,7 +164,7 @@ func ApplyDraft(ctx context.Context, st *store.Store, cipher *crypto.Cipher, id 
 type resourceID struct{ kind, name string }
 
 func applyDocuments(ctx context.Context, tx *store.Store, cipher *crypto.Cipher, s store.TenantSnapshot, e Edit, docs []document, result *Draft) error {
-	agent := e.Actor != ""
+	agent := e.Agent
 	id := s.Tenant.ID
 	original, err := workspaceDocuments(s, agent)
 	if err != nil {

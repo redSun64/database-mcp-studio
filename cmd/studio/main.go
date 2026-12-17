@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"flag"
+
 	"fmt"
+	"github.com/googleapis/mcp-toolbox/cmd/internal/admin"
 	"os"
 	"os/signal"
 	"syscall"
@@ -70,6 +72,15 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "admin" {
+		cmd := admin.NewCommand()
+		cmd.SetArgs(os.Args[2:])
+		if err := cmd.Execute(); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	addr := flag.String("address", "127.0.0.1", "Listen address")
 	port := flag.Int("port", 8080, "Listen port")
 	dbDriver := flag.String("db-driver", "sqlite", "Metadata DB driver (sqlite or postgres)")

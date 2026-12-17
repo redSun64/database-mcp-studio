@@ -86,11 +86,16 @@ func (h *APIHandler) receiveUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, 400, "expected nonempty UTF-8 HTML up to 2 MiB")
 		return
 	}
+	ws, err := h.Store.GetTenantByID(r.Context(), ticket.tenantID)
+	if err != nil || ws.Status != store.TenantStatusActive {
+		w.WriteHeader(403)
+		return
+	}
 	keys, err := h.Store.AgentKeys(r.Context(), ticket.tenantID)
 	if err == nil {
 		for _, k := range keys {
 			if k.ID == ticket.keyID {
-				edit := config.Edit{BaseRevision: ticket.revision, YAML: ticket.yaml, Files: map[string]string{ticket.name: string(data)}, Actor: "agent:" + k.ID}
+				edit := config.Edit{BaseRevision: ticket.revision, YAML: ticket.yaml, Files: map[string]string{ticket.name: string(data)}, Actor: "agent:" + k.ID, Agent: true}
 				result, err := config.ApplyDraft(r.Context(), h.Store, h.Cipher, ticket.tenantID, edit, false)
 				respondDraft(w, r, result, err)
 				return

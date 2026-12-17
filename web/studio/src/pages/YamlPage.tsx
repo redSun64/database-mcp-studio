@@ -11,7 +11,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { EDITOR_THEME, Editor } from "@/components/Workbench";
 import { useConfirm } from "@/components/ConfirmProvider";
 import { useDraft } from "@/hooks/use-draft";
-import { api, getAdminToken } from "@/lib/api";
+import { api } from "@/lib/api";
 import { msg } from "@/lib/i18n";
 import { copyText } from "@/lib/workspace";
 
@@ -110,9 +110,8 @@ function DraftEditor({
     review.reset();
   };
   async function download() {
-    const token = getAdminToken();
-    const res = await fetch(`/api/v1/tenants/${tenant}/draft?archive=true`, {
-      headers: token ? { Authorization: "Bearer " + token } : {},
+    const res = await fetch(`/api/v1/workspaces/${tenant}/draft?archive=true`, {
+      credentials: "same-origin",
     });
     if (!res.ok) throw Error((await res.json()).error);
     const a = document.createElement("a");

@@ -55,32 +55,9 @@ func ValidateSlug(slug string) error {
 	return nil
 }
 
-// CreateTenant inserts a new tenant workspace.
+// CreateTenant is the compatibility wrapper for creating a workspace.
 func (s *Store) CreateTenant(ctx context.Context, slug, name string) (Tenant, error) {
-	slug = strings.TrimSpace(slug)
-	name = strings.TrimSpace(name)
-	if err := ValidateSlug(slug); err != nil {
-		return Tenant{}, err
-	}
-	if name == "" {
-		name = slug
-	}
-	now := time.Now().UTC()
-	t := Tenant{
-		ID:        uuid.NewString(),
-		Slug:      slug,
-		Name:      name,
-		Status:    TenantStatusActive,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-	if err := s.db.WithContext(ctx).Create(&t).Error; err != nil {
-		if isUniqueErr(err) {
-			return Tenant{}, fmt.Errorf("%w: tenant %q already exists", ErrConflict, slug)
-		}
-		return Tenant{}, err
-	}
-	return t, nil
+	return s.CreateWorkspace(ctx, slug, name, "", "")
 }
 
 // ListTenants returns all tenants ordered by creation time.

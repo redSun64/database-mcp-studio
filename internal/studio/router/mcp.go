@@ -158,18 +158,25 @@ func (h *MCPHandler) handleMethodNotAllowed(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *MCPHandler) authenticateAndAcquire(r *http.Request) (*runtime.TenantRuntime, runtime.EndpointRuntime, string, int, error) {
-	tenantSlug := chi.URLParam(r, "tenant")
+	workspaceSlug := chi.URLParam(r, "tenant")
 	endpointSlug := chi.URLParam(r, "endpoint")
 
-	rt, ok := h.RuntimeMgr.Acquire(tenantSlug)
-	if !ok {
-		return nil, runtime.EndpointRuntime{}, "", http.StatusNotFound, fmt.Errorf("tenant %q not found or not published", tenantSlug)
+	ws, err := h.Store.GetTenantBySlug(r.Context(), workspaceSlug)
+	if err != nil {
+		return nil, runtime.EndpointRuntime{}, "", http.StatusNotFound, fmt.Errorf("workspace %q not found", workspaceSlug)
+	}
+	if ws.Status != store.TenantStatusActive {
+		return nil, runtime.EndpointRuntime{}, "", http.StatusForbidden, fmt.Errorf("workspace %q is disabled", workspaceSlug)
+	}
+	rt, ok := h.RuntimeMgr.Acquire(ws.ID)
+	if !ok || rt.WorkspaceID != ws.ID {
+		return nil, runtime.EndpointRuntime{}, "", http.StatusNotFound, fmt.Errorf("workspace %q has no active published runtime", workspaceSlug)
 	}
 
 	ep, ok := rt.Endpoints[endpointSlug]
 	if !ok {
 		rt.Release()
-		return nil, runtime.EndpointRuntime{}, "", http.StatusNotFound, fmt.Errorf("endpoint %q not found in tenant %q", endpointSlug, tenantSlug)
+		return nil, runtime.EndpointRuntime{}, "", http.StatusNotFound, fmt.Errorf("endpoint %q not found in workspace %q", endpointSlug, workspaceSlug)
 	}
 
 	actor := "anonymous"
@@ -179,7 +186,7 @@ func (h *MCPHandler) authenticateAndAcquire(r *http.Request) (*runtime.TenantRun
 			rt.Release()
 			return nil, runtime.EndpointRuntime{}, "", http.StatusUnauthorized, errors.New("missing bearer token")
 		}
-		tok, valid, err := h.Store.ValidateEndpointToken(r.Context(), rt.TenantID, ep.ID, rawToken)
+		tok, valid, err := h.Store.ValidateEndpointToken(r.Context(), ws.ID, ep.ID, rawToken)
 		if err != nil {
 			rt.Release()
 			return nil, runtime.EndpointRuntime{}, "", http.StatusInternalServerError, fmt.Errorf("validate token: %w", err)

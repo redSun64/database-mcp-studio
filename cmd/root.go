@@ -32,6 +32,7 @@ import (
 	"github.com/fsnotify/fsnotify"
 	// Importing the cmd/internal package also import packages for side effect of registration
 	"github.com/googleapis/mcp-toolbox/cmd/internal"
+	"github.com/googleapis/mcp-toolbox/cmd/internal/admin"
 	"github.com/googleapis/mcp-toolbox/cmd/internal/invoke"
 	"github.com/googleapis/mcp-toolbox/cmd/internal/migrate"
 	"github.com/googleapis/mcp-toolbox/cmd/internal/serve"
@@ -132,6 +133,7 @@ func NewCommand(opts *internal.ToolboxOptions) *cobra.Command {
 	cmd.AddCommand(serve.NewCommand(opts))
 	cmd.AddCommand(migrate.NewCommand(opts))
 	cmd.AddCommand(studio.NewCommand(opts))
+	cmd.AddCommand(admin.NewCommand())
 
 	return cmd
 }

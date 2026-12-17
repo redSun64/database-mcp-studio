@@ -75,6 +75,37 @@ func doMCP(t *testing.T, client *http.Client, url, bearer string, rpcMethod stri
 	return doJSON(t, client, http.MethodPost, url, bearer, payload)
 }
 
+func TestAIDevelopmentSkillEndpoint(t *testing.T) {
+	ctx := context.Background()
+	logger, _ := log.NewStdLogger(os.Stdout, os.Stderr, "error")
+	srv, err := studio.NewServer(ctx, studio.ServerConfig{
+		Version: "test", Address: "127.0.0.1", Port: 9124, AdminToken: "test-admin",
+		DBDSN: filepath.Join(t.TempDir(), "studio.db"), MasterKey: "integration-test-master-key",
+	}, logger, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Shutdown(ctx)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	if code, _ := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/skills/ai-development", "", nil); code != http.StatusUnauthorized {
+		t.Fatal("expected admin authentication for skill endpoint")
+	}
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/skills/ai-development?download=1", nil)
+	req.Header.Set("Authorization", "Bearer test-admin")
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body := new(bytes.Buffer)
+	_, _ = body.ReadFrom(resp.Body)
+	text := body.String()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Header.Get("Content-Type"), "text/markdown") || !strings.Contains(text, "name: database-mcp-studio-ai-development") || !strings.Contains(text, "get_workspace") || !strings.Contains(text, "validate_yaml") {
+		t.Fatalf("unexpected skill response: status=%d ct=%s", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+}
+
 func TestManagementStatus(t *testing.T) {
 	ctx := context.Background()
 	logger, err := log.NewStdLogger(os.Stdout, os.Stderr, "error")

@@ -20,14 +20,58 @@ const (
 	DeploymentStatusRolledBack = "rolled_back"
 )
 
-// Tenant represents an isolated workspace inside Toolbox Studio.
+const (
+	UserRoleSuperAdmin = "super_admin"
+)
+
+// Tenant is the internal isolation model for a Workspace. The public API calls it Workspace.
 type Tenant struct {
-	ID        string    `gorm:"primaryKey;type:text" json:"id"`
-	Slug      string    `gorm:"uniqueIndex;type:text;not null" json:"slug"`
-	Name      string    `gorm:"type:text;not null" json:"name"`
-	Status    string    `gorm:"type:text;not null;default:active" json:"status"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	ID          string    `gorm:"primaryKey;type:text" json:"id"`
+	Slug        string    `gorm:"uniqueIndex;type:text;not null" json:"slug"`
+	Name        string    `gorm:"type:text;not null" json:"name"`
+	Description string    `gorm:"type:text;not null;default:''" json:"description"`
+	Status      string    `gorm:"type:text;not null;default:active" json:"status"`
+	CreatedBy   string    `gorm:"type:text;not null;default:''" json:"createdBy"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+// User is a Studio administrator account. The first release only creates super_admin.
+type User struct {
+	ID                 string     `gorm:"primaryKey;type:text" json:"id"`
+	Username           string     `gorm:"uniqueIndex;type:text;not null" json:"username"`
+	PasswordHash       string     `gorm:"type:text;not null" json:"-"`
+	Role               string     `gorm:"type:text;not null;default:super_admin" json:"role"`
+	Enabled            bool       `gorm:"not null;default:true" json:"enabled"`
+	MustChangePassword bool       `gorm:"not null;default:false" json:"mustChangePassword"`
+	LastLoginAt        *time.Time `json:"lastLoginAt,omitempty"`
+	CreatedAt          time.Time  `json:"createdAt"`
+	UpdatedAt          time.Time  `json:"updatedAt"`
+}
+
+// AuthSession stores a server-side browser session. Only the token hash is persisted.
+type AuthSession struct {
+	ID         string     `gorm:"primaryKey;type:text" json:"id"`
+	UserID     string     `gorm:"type:text;not null;index" json:"userId"`
+	TokenHash  string     `gorm:"type:text;not null;uniqueIndex" json:"-"`
+	ExpiresAt  time.Time  `gorm:"not null" json:"expiresAt"`
+	LastSeenAt time.Time  `gorm:"not null" json:"lastSeenAt"`
+	RevokedAt  *time.Time `json:"revokedAt,omitempty"`
+	CreatedAt  time.Time  `json:"createdAt"`
+}
+
+// WorkspaceAPIKey is a scoped token for Coding Agents using the REST API.
+type WorkspaceAPIKey struct {
+	ID          string     `gorm:"primaryKey;type:text" json:"id"`
+	WorkspaceID string     `gorm:"column:workspace_id;type:text;not null;index" json:"workspaceId"`
+	Name        string     `gorm:"type:text;not null" json:"name"`
+	TokenPrefix string     `gorm:"type:text;not null" json:"tokenPrefix"`
+	TokenHash   string     `gorm:"type:text;not null;uniqueIndex" json:"-"`
+	Scopes      string     `gorm:"type:text;not null;default:'[]'" json:"scopesJson"`
+	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
+	LastUsedAt  *time.Time `json:"lastUsedAt,omitempty"`
+	RevokedAt   *time.Time `json:"revokedAt,omitempty"`
+	CreatedAt   time.Time  `json:"createdAt"`
 }
 
 // Source stores a tenant-scoped data source configuration.
@@ -123,6 +167,9 @@ type AuditLog struct {
 	TenantID     string    `gorm:"type:text;not null;default:'';index:idx_audit_logs_tenant_created" json:"tenantId"`
 	EndpointSlug string    `gorm:"type:text;not null;default:''" json:"endpointSlug"`
 	Actor        string    `gorm:"type:text;not null;default:''" json:"actor"`
+	ActorUserID  string    `gorm:"type:text;not null;default:''" json:"actorUserId"`
+	RequestIP    string    `gorm:"type:text;not null;default:''" json:"requestIp"`
+	UserAgent    string    `gorm:"type:text;not null;default:''" json:"userAgent"`
 	Action       string    `gorm:"type:text;not null" json:"action"`
 	TargetType   string    `gorm:"type:text;not null;default:''" json:"targetType"`
 	TargetID     string    `gorm:"type:text;not null;default:''" json:"targetId"`

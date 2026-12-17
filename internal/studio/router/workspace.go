@@ -29,12 +29,20 @@ func (h *APIHandler) workspaceDraft(w http.ResponseWriter, r *http.Request) {
 			serveArchive(w, r, snap)
 			return
 		}
-		draft, err := config.ReadDraft(snap, false, "", "")
+		agentDraft := false
+		if p, ok := principalFromContext(ctx); ok && p.Kind == "workspace_key" {
+			agentDraft = true
+		}
+		draft, err := config.ReadDraft(snap, agentDraft, "", "")
 		respondDraft(w, r, draft, err)
 		return
 	}
 	preview := r.URL.Query().Get("preview") == "true"
 	var edit config.Edit
+	edit.Actor = actorFromContext(r.Context())
+	if p, ok := principalFromContext(r.Context()); ok && p.Kind == "workspace_key" {
+		edit.Agent = true
+	}
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
 		if err := readBundle(w, r, &edit); err != nil {
 			writeError(w, r, 400, err.Error())

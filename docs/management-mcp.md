@@ -1,12 +1,44 @@
-# Management MCP for local coding agents
+# AI Development Skill and Management MCP
 
-Coding agents use this endpoint to define Studio tool metadata by creating SQL tool drafts. To call published business tools, use the URL and credentials under **MCP endpoints** (`/#endpoints`) instead. It runs on the **same Studio process**, at `POST /management/mcp` (stateless Streamable HTTP with JSON responses, not SSE). Without configuration the route returns 404.
+Coding agents configure Database MCP Studio through **Management MCP** and an **Agent Skill**. The Skill contains the authoring rules; MCP provides the tools to read workspace metadata and schema, validate YAML and save drafts. Published business tools are still served by `/mcp/{tenant}/{slug}` endpoints.
 
-Open **Administration → Coding Agent** (`/#coding-agent`) to check whether the server has enabled management MCP, verify its bound workspace and copy an `mcpServers` JSON configuration without credentials. The example uses `${STUDIO_AGENT_TOKEN}` as a client-side placeholder. If the client does not expand environment variables, use its secure header settings instead. Switching workspaces in Studio does not change the binding. The status describes server configuration, not whether an agent is currently connected.
+Open **AI 开发指南** (`/#ai-guide`) in Studio to:
 
-## Enable it
+- read/download/copy the Skill (`skills/studio/ai-development/SKILL.md`);
+- copy the ready-to-use onboarding prompt;
+- create/revoke workspace Agent Keys and copy `mcp.json`;
+- see whether the server has enabled fixed-workspace Management MCP.
 
-First create the target workspace in Studio. Configure these values in the **server process environment** using a secret manager, then restart Studio:
+## Install the Skill
+
+This Skill ships with the Studio repository at `skills/studio/ai-development/SKILL.md`; it is **not** published as an npm package. From **AI 开发指南**, download `SKILL.md` and place it in your project at `.agents/skills/database-mcp-studio-ai-development/SKILL.md` (or install it with the `npx skills` CLI from this GitHub repository after the skill has been pushed: `npx skills add redSun64/database-mcp-studio/skills/studio/ai-development -y`).
+
+The Skill is also served by Studio at `GET /api/v1/skills/ai-development` (and `?download=1` returns `SKILL.md`). MCP tool `get_reference` returns the same Skill content so connected agents can read it directly.
+
+## Two Management MCP modes
+
+### Workspace Agent Key MCP (recommended, configured per workspace)
+
+1. Open **AI 开发指南**, enter a key name, optionally choose a read-only test source under **允许调试的数据源**, and click **生成令牌**.
+2. Copy the generated token immediately; it is shown once. Add the `mcp.json` shown on the page to Claude Code / Codex / Cursor or another MCP client. The token is sent through the client's `Authorization: Bearer` header, not embedded in prompts or repositories.
+3. The endpoint is `http://127.0.0.1:8080/management/mcp/{tenant}`. Agent Keys are managed by `GET/POST /api/v1/tenants/{tenant}/agents` and `DELETE /api/v1/tenants/{tenant}/agents/{id}`.
+
+MCP tools available to an Agent Key:
+
+| Tool | Purpose |
+| --- | --- |
+| `get_workspace` | Workspace summary, draft revision, sources/tools/files/groups, `testSource` grant |
+| `get_yaml` | Read Toolbox YAML (optionally filtered by `kind`/`name`); source secrets and connection settings are omitted |
+| `get_schema` | Read live database tables, columns and primary keys; never executes user SQL |
+| `get_reference` | Read the embedded AI development Skill |
+| `validate_yaml` | Validate YAML and return changes without saving |
+| `update_yaml` | Save draft YAML only; cannot change credentials, delete or publish |
+| `prepare_file_upload` | Prepare one 5-minute single-use `PUT` for self-contained HTML |
+| `test_tool` | Execute a saved SQL draft on the explicitly granted read-only test source; returns real data |
+
+### Fixed-workspace Management MCP (server environment, disabled by default)
+
+The server can also expose `POST /management/mcp` bound to one workspace. Configure these values in the **server process environment** and restart Studio:
 
 | Variable | Purpose |
 | --- | --- |
@@ -14,29 +46,17 @@ First create the target workspace in Studio. Configure these values in the **ser
 | `TOOLBOX_STUDIO_MANAGEMENT_TENANT` | One existing workspace slug, e.g. `demo`. |
 | `TOOLBOX_STUDIO_MANAGEMENT_TOKEN` | Separate high-entropy bearer token, at least 32 characters. |
 
-Use a loopback IP such as `127.0.0.1`. Partial configuration, a non-loopback bind, a missing admin token, or reusing the admin token prevents startup. Do not proxy this route to a public network. The service rejects requests carrying a browser Origin header.
+Use a loopback IP such as `127.0.0.1`. Partial configuration, a non-loopback bind, a missing admin token, or reusing the admin token prevents startup. Do not proxy this route to a public network; requests with a browser `Origin` header are rejected.
 
-In the client, select Streamable HTTP and set the server URL to `http://127.0.0.1:8080/management/mcp`. Configure `Authorization: Bearer <management token>` using the client's secret storage. Do not put the token in prompts, URLs or tracked configuration files. Do not share the server's admin environment with the agent.
+This mode exposes `get_reference`, `list_sources`, `list_tools`, `validate_tool` and `create_tool_draft`. It can create a new SQL tool draft only: it cannot overwrite existing tools, execute SQL, grant endpoint access, change credentials or publish. All draft creation is audited as `management-mcp`.
 
-## Workflow
+Unset both fixed-workspace management variables and restart to disable that route. Keep the administrator credential configured.
 
-1. Use `list_sources` and `list_tools` with empty arguments. They return names and types, not credentials, SQL or configuration bodies.
-2. Call `validate_tool` with the example arguments below. It checks the source and tool configuration, **not** SQL syntax, safety or results.
-3. After review, call `create_tool_draft` with the same arguments. It uses the selected source's driver (SQLite, MySQL or PostgreSQL), rejects duplicates and records a `tool.create_draft` audit entry. The agent cannot change existing tools or grant endpoint access.
-4. Refresh Studio, inspect the SQL, test it on a suitable development database and review endpoint grants before publishing. Draft creation does not execute SQL. A tool name may already be referenced by a draft endpoint; check pending changes.
+## Agent workflow
 
-```json
-{
-  "name": "preview_category",
-  "sourceName": "main_db",
-  "description": "Return the supplied category",
-  "statement": "SELECT ?1 AS category",
-  "parameters": [
-    { "name": "category", "type": "string", "description": "Category label" }
-  ]
-}
-```
-
-Use `?` for MySQL and `$1` for PostgreSQL. Tool and parameter names start with an ASCII letter or underscore, followed by letters, digits or underscores (64 characters maximum). Parameter types: string, integer, float, boolean. The request size limit is 1 MiB.
-
-Unset **both** management variables and restart to disable agent access. Keep the administrator credential configured.
+1. Install/read the Skill and connect the chosen Management MCP server.
+2. Call `get_workspace` (or `list_sources`/`list_tools` in fixed-workspace mode) to discover the workspace and current revision.
+3. Analyze the business project (`README`, `AGENTS.md`, Entity/DTO/Enum/Service/Repository, migrations, Mapper SQL) and call `get_schema` to verify real tables and fields. Mark rules that cannot be confirmed as `待确认`; never invent business logic.
+4. Generate Toolbox YAML following the Skill: match `source` type, tool type and SQL placeholders (MySQL `?`, PostgreSQL `$1`, SQLite `?1`, SQL Server `@p1`/`@name`); prefer `parameters`; restrict `templateParameters` with `allowedValues`.
+5. Validate with `validate_yaml` (`update_yaml` for fixed-workspace mode), review changes/errors, reload and reconcile on revision conflicts.
+6. Save the Draft. In Studio, a human reviews the change, debugs with a read-only test source, configures endpoint grants and publishes. Deletion, credential changes and publication are never performed by the Agent.

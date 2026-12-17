@@ -13,6 +13,7 @@ import (
 	"github.com/googleapis/mcp-toolbox/internal/studio/config"
 	"github.com/googleapis/mcp-toolbox/internal/studio/runtime"
 	"github.com/googleapis/mcp-toolbox/internal/studio/store"
+	skillspkg "github.com/googleapis/mcp-toolbox/skills"
 )
 
 func agentTools() []object {
@@ -29,7 +30,7 @@ func agentTools() []object {
 		tool("get_workspace", "Start here. List workspace files, sources, tools, groups, test grant and draft revision.", object{}),
 		tool("get_yaml", "Read Toolbox YAML, optionally filtered by kind and name. Source secrets and connection settings are omitted.", object{"kind": str, "name": str}),
 		tool("get_schema", "Read database table and column metadata. Does not execute user SQL.", object{"source": str}, "source"),
-		tool("get_reference", "Get authoring rules and examples for this Studio.", object{}),
+		tool("get_reference", "Get the Database MCP Studio AI development Skill: business code analysis rules, Toolbox YAML conventions and management workflow.", object{}),
 		tool("validate_yaml", "Validate a proposed YAML edit and return changes without committing. Use current revision.", edit, "baseRevision", "yaml"),
 		tool("update_yaml", "Save draft YAML only. Merge by default. No credential changes, deletion or publication. Reload after conflicts.", edit, "baseRevision", "yaml"),
 		tool("prepare_file_upload", "Prepare one 5-minute PUT of self-contained HTML to this server. Upload saves a draft and returns the next revision.", object{"name": str, "path": str, "baseRevision": str}, "name", "path", "baseRevision"),
@@ -68,33 +69,6 @@ func databaseDriver(driver string) bool {
 	return driver == "mysql" || driver == "postgres" || driver == "sqlite"
 }
 
-const guide = `Read get_workspace first. Use get_yaml(kind,name) for targeted changes. Credentials are managed by humans.
-Use multi-document Toolbox YAML separated by ---. Merge edits include complete changed documents only.
-Use parameters for bound values (? for MySQL, $1 for PostgreSQL, ?1 for SQLite).
-Restrict templateParameters with allowedValues. Never interpolate untrusted text.
-Example:
-kind: tool
-type: mysql-sql
-name: sales_by_category
-source: sales
-description: Total sales by category
-statement: SELECT category, SUM(amount) AS total FROM orders GROUP BY category
-includeQueryMeta: true
-ui:
-  resource: dashboard
----
-kind: resource
-type: file
-name: dashboard
-path: ./ui/dashboard.html
-ui: true
----
-kind: group
-name: sales-service
-tools: [sales_by_category]
-
-Validate, review changes, then update_yaml. For HTML use prepare_file_upload and PUT the local build as raw bytes to the returned path on the same origin, using the single-use bearer. Do not log credentials. Use returned revision after each write. Never retry stale writes without comparing changes. test_tool runs real queries, not a simulation. Leave publication and deletions to a human.`
-
 func (h *APIHandler) agentCall(ctx context.Context, t store.Tenant, key store.AgentKey, name string, args json.RawMessage) (any, error) {
 	if len(args) == 0 {
 		args = json.RawMessage("{}")
@@ -106,6 +80,7 @@ func (h *APIHandler) agentCall(ctx context.Context, t store.Tenant, key store.Ag
 			return nil, errors.New("invalid edit arguments")
 		}
 		e.Actor = actor
+		e.Agent = true
 		return config.ApplyDraft(ctx, h.Store, h.Cipher, t.ID, e, name == "validate_yaml")
 	}
 	var input struct {
@@ -116,7 +91,7 @@ func (h *APIHandler) agentCall(ctx context.Context, t store.Tenant, key store.Ag
 		return nil, errors.New("invalid arguments")
 	}
 	if name == "get_reference" {
-		return guide, nil
+		return skillspkg.AIDevelopmentSkill(), nil
 	}
 	snap, err := h.Store.BuildTenantSnapshot(ctx, t.ID)
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"mime/multipart"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -21,7 +22,8 @@ func TestYAMLImportGroupsAndRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := studio.NewServer(ctx, studio.ServerConfig{Version: "test", DBDriver: "sqlite", DBDSN: filepath.Join(t.TempDir(), "studio.db"), MasterKey: "integration-test-master-key"}, logger, nil)
+	adminToken := "test-only"
+	srv, err := studio.NewServer(ctx, studio.ServerConfig{Version: "test", DBDriver: "sqlite", DBDSN: filepath.Join(t.TempDir(), "studio.db"), MasterKey: "integration-test-master-key", AdminToken: adminToken}, logger, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +93,10 @@ statement: SELECT 2 AS total
 		if err := form.Close(); err != nil {
 			t.Fatal(err)
 		}
-		resp, err := ts.Client().Post(api+"/import-yaml", form.FormDataContentType(), &body)
+		req, _ := http.NewRequest("POST", api+"/import-yaml", &body)
+		req.Header.Set("Content-Type", form.FormDataContentType())
+		req.Header.Set("Authorization", "Bearer "+adminToken)
+		resp, err := ts.Client().Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -101,7 +106,10 @@ statement: SELECT 2 AS total
 			t.Fatalf("import: %d: %s", resp.StatusCode, b)
 		}
 	}
-	preview, err := ts.Client().Post(api+"/import-yaml?preview=true", "application/yaml", strings.NewReader(yaml))
+	previewReq, _ := http.NewRequest("POST", api+"/import-yaml?preview=true", strings.NewReader(yaml))
+	previewReq.Header.Set("Content-Type", "application/yaml")
+	previewReq.Header.Set("Authorization", "Bearer "+adminToken)
+	preview, err := ts.Client().Do(previewReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +130,7 @@ statement: SELECT 2 AS total
 	if err != nil || len(snap.Apps) != 1 || snap.Apps[0].Content != "" || !strings.Contains(snap.Apps[0].ConfigJSON, "index.html") {
 		t.Fatalf("missing pending app: %v", err)
 	}
-	if code, res := doJSON(t, ts.Client(), "POST", api+"/publish", "", map[string]any{}); code != 400 || !strings.Contains(res["error"].(string), "dashboard") {
+	if code, res := doJSON(t, ts.Client(), "POST", api+"/publish", adminToken, map[string]any{}); code != 400 || !strings.Contains(res["error"].(string), "dashboard") {
 		t.Fatalf("publish should require HTML: %v", res)
 	}
 	importDraft(yaml, 1, 200)
@@ -132,7 +140,7 @@ statement: SELECT 2 AS total
 		t.Fatalf("existing app was overwritten without attachment: %v", err)
 	}
 	importDraft(strings.Replace(yaml, "database: "+dbPath, "database: ${SALES_DB}", 1), 0, 200)
-	if code, res := doJSON(t, ts.Client(), "POST", api+"/publish", "", map[string]any{}); code != 400 || !strings.Contains(res["error"].(string), "placeholders") {
+	if code, res := doJSON(t, ts.Client(), "POST", api+"/publish", adminToken, map[string]any{}); code != 400 || !strings.Contains(res["error"].(string), "placeholders") {
 		t.Fatalf("publish should require source configuration: %v", res)
 	}
 	importDraft(yaml, 0, 200)
@@ -147,11 +155,11 @@ statement: SELECT 2 AS total
 		}
 	}
 	client := ts.Client()
-	if code, res := doJSON(t, client, "POST", api+"/publish", "", map[string]any{"message": "test"}); code != 200 {
+	if code, res := doJSON(t, client, "POST", api+"/publish", adminToken, map[string]any{"message": "test"}); code != 200 {
 		t.Fatalf("publish: %v", res)
 	}
 	for _, group := range []string{"template", "analyst"} {
-		_, res := doJSON(t, client, "POST", api+"/endpoints/"+group+"/tokens", "", map[string]any{"name": "test"})
+		_, res := doJSON(t, client, "POST", api+"/endpoints/"+group+"/tokens", adminToken, map[string]any{"name": "test"})
 		token := res["token"].(string)
 		url := ts.URL + "/mcp/demo/" + group
 		_, call := doMCP(t, client, url, token, "tools/call", map[string]any{"name": "extra"})

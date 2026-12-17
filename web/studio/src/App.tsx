@@ -68,7 +68,10 @@ import {
   SidebarTrigger,
 } from "@/components/ui/sidebar";
 import { Toaster } from "@/components/ui/sonner";
-import { api, setAdminToken } from "@/lib/api";
+import { AccountMenu } from "@/components/AccountMenu";
+import { LoginPage } from "@/pages/LoginPage";
+import { WorkspaceSelectPage } from "@/pages/WorkspaceSelectPage";
+import { api } from "@/lib/api";
 import { keyOf, kinds, meta, useWorkspace } from "@/lib/workspace";
 
 const OverviewPage = lazy(() => import("@/pages/OverviewPage").then((m) => ({ default: m.OverviewPage })));
@@ -85,8 +88,8 @@ const DeploymentsPage = lazy(() =>
 const EndpointsPage = lazy(() => import("@/pages/EndpointsPage").then((m) => ({ default: m.EndpointsPage })));
 const LogsPage = lazy(() => import("@/pages/LogsPage").then((m) => ({ default: m.LogsPage })));
 const PlaygroundPage = lazy(() => import("@/pages/PlaygroundPage").then((m) => ({ default: m.PlaygroundPage })));
-const ManagementMcpPage = lazy(() =>
-  import("@/pages/ManagementMcpPage").then((m) => ({ default: m.ManagementMcpPage })),
+const AiGuidePage = lazy(() =>
+  import("@/pages/AiGuidePage").then((m) => ({ default: m.AiGuidePage })),
 );
 const SettingsPage = lazy(() => import("@/pages/SettingsPage").then((m) => ({ default: m.SettingsPage })));
 const ToolsPage = lazy(() => import("@/pages/ToolsPage").then((m) => ({ default: m.ToolsPage })));
@@ -157,9 +160,9 @@ const OPERATIONS_NAV = [
 
 const SYSTEM_NAV = [
   {
-    id: "api-docs",
+    id: "ai-guide",
     get label() {
-      return msg("API 使用文档");
+      return msg("AI 开发指南");
     },
     icon: BookOpen,
   },
@@ -225,8 +228,9 @@ function NavButton({
 
 function readTab() {
   const hash = location.hash.slice(1);
-  if (hash === "coding-agent") return "api-docs";
-  return ALL_NAV.some((item) => item.id === hash.split("/")[0]) ? hash : "overview";
+  const page = hash.split("/")[0];
+  if (page === "coding-agent" || page === "api-docs") return "ai-guide";
+  return ALL_NAV.some((item) => item.id === page) ? hash : "overview";
 }
 
 function StudioShell() {
@@ -242,6 +246,9 @@ function StudioShell() {
       action: msg("放弃修改"),
     });
   const [route, updateTab] = useState(readTab);
+  const [unauthorized, setUnauthorized] = useState(false);
+  const [showSelector, setShowSelector] = useState<boolean>(() => !localStorage.getItem("studio_tenant"));
+  const [wsSearch, setWsSearch] = useState("");
   const [tab, resourceId] = route.split("/");
   const kind = kinds.find((k) => k === tab);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -300,13 +307,29 @@ function StudioShell() {
     localStorage.setItem("studio_theme", dark ? "dark" : "light");
   }, [dark]);
 
-  const tenants = useQuery({
-    queryKey: ["tenants"],
-    queryFn: api.listTenants,
+  const me = useQuery({
+    queryKey: ["auth", "me"],
+    queryFn: api.me,
     retry: false,
   });
+  useEffect(() => {
+    const expired = () => {
+      setUnauthorized(true);
+      setShowSelector(true);
+      setTenantSlug("");
+      localStorage.removeItem("studio_tenant");
+    };
+    window.addEventListener("studio:unauthorized", expired);
+    return () => window.removeEventListener("studio:unauthorized", expired);
+  }, []);
+  const tenants = useQuery({
+    queryKey: ["workspaces"],
+    queryFn: api.listWorkspaces,
+    retry: false,
+    enabled: me.isSuccess && !unauthorized,
+  });
 
-  const space = useWorkspace(tenantSlug, !!tenants.data?.some((t) => t.slug === tenantSlug));
+  const space = useWorkspace(tenantSlug, !showSelector && !!tenants.data?.some((t) => t.slug === tenantSlug && t.status === "active"));
   const matches = [
     ...ALL_NAV.map((item) => ({ ...item, resource: "", hint: item.id })),
     ...kinds.flatMap((kind) =>
@@ -339,26 +362,32 @@ function StudioShell() {
   useEffect(() => {
     if (tenants.data?.length === 0 && tenantSlug) setTenantSlug("");
     if (tenants.data && tenants.data.length > 0) {
-      const exists = tenants.data.some((t) => t.slug === tenantSlug);
+      const exists = tenants.data.some((t) => t.slug === tenantSlug && t.status === "active");
       if (!tenantSlug || !exists) {
-        const first = tenants.data[0].slug;
+        const first = tenants.data.find((t) => t.status === "active")?.slug ?? "";
         setTenantSlug(first);
-        localStorage.setItem("studio_tenant", first);
+        if (first) localStorage.setItem("studio_tenant", first);
       }
     }
   }, [tenants.data, tenantSlug]);
 
+  const clearWorkspaceCache = () => {
+    qc.removeQueries({
+      predicate: (query) => !["auth", "workspaces"].includes(String(query.queryKey[0])),
+    });
+  };
+
   const createTenantMut = useMutation({
-    mutationFn: () => api.createTenant({ slug: newSlug.trim(), name: newName.trim() || newSlug.trim() }),
+    mutationFn: () => api.createWorkspace({ slug: newSlug.trim(), name: newName.trim() || newSlug.trim() }),
     onSuccess: (created) => {
       setNewSlug("");
       setNewName("");
       setCreateOpen(false);
-      qc.setQueryData(["tenants"], [...(tenants.data ?? []), created]);
+      qc.setQueryData(["workspaces"], [...(tenants.data ?? []), created]);
       dirty.current = false;
       switchTenant(created.slug);
       setTab("overview");
-      qc.invalidateQueries({ queryKey: ["tenants"] });
+      qc.invalidateQueries({ queryKey: ["workspaces"] });
       toast.success(msg("已创建工作区「{0}」", created.name));
     },
     onError: (err: Error) => toast.error(msg("创建工作区失败：{0}", err.message)),
@@ -380,6 +409,7 @@ function StudioShell() {
   });
 
   const switchTenant = (slug: string) => {
+    clearWorkspaceCache();
     publishMut.reset();
     setToolDraftSQL(null);
     history.replaceState(null, "", "#overview");
@@ -393,6 +423,65 @@ function StudioShell() {
   const parentKind = tab === "playground" ? "endpoints" : resourceId ? kind : undefined;
   const latestPublished = space.live;
   const activeEndpoint = tab === "endpoints" ? space.config.endpoints.find((e) => e.id === resourceId) : undefined;
+
+  if (unauthorized || me.isError) {
+    return (
+      <LoginPage
+        onSuccess={() => {
+          setUnauthorized(false);
+          setShowSelector(true);
+          setTenantSlug("");
+          localStorage.removeItem("studio_tenant");
+          qc.invalidateQueries();
+          void me.refetch();
+        }}
+      />
+    );
+  }
+  if (me.isPending) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-muted/30">
+        <p className="text-xs text-muted-foreground">{msg("正在验证登录状态…")}</p>
+      </main>
+    );
+  }
+  if (!me.data?.user) {
+    return (
+      <LoginPage
+        onSuccess={() => {
+          setUnauthorized(false);
+          setShowSelector(true);
+          setTenantSlug("");
+          localStorage.removeItem("studio_tenant");
+          qc.invalidateQueries();
+          void me.refetch();
+        }}
+      />
+    );
+  }
+  if (showSelector) {
+    return (
+      <WorkspaceSelectPage
+        user={me.data.user}
+        onLoggedOut={() => {
+          qc.clear();
+          setUnauthorized(true);
+          setTenantSlug("");
+          localStorage.removeItem("studio_tenant");
+          setShowSelector(true);
+        }}
+        onEnter={(ws) => {
+          clearWorkspaceCache();
+          dirty.current = false;
+          setTenantSlug(ws.slug);
+          localStorage.setItem("studio_tenant", ws.slug);
+          history.replaceState(null, "", "#overview");
+          updateTab("overview");
+          setShowSelector(false);
+        }}
+      />
+    );
+  }
 
   return (
     <SidebarProvider>
@@ -429,9 +518,24 @@ function StudioShell() {
               sideOffset={6}
             >
               <DropdownMenuLabel className="text-xs text-muted-foreground">{msg("工作区")}</DropdownMenuLabel>
-              {(tenants.data ?? []).map((t) => (
+              <div className="px-2 pb-1.5">
+                <Input
+                  value={wsSearch}
+                  onChange={(e) => setWsSearch(e.target.value)}
+                  onKeyDown={(e) => e.stopPropagation()}
+                  placeholder={msg("搜索工作区…")}
+                  className="h-7 text-xs"
+                />
+              </div>
+              {(tenants.data ?? [])
+                .filter((t) => {
+                  const q = wsSearch.trim().toLowerCase();
+                  return !q || t.name.toLowerCase().includes(q) || t.slug.toLowerCase().includes(q);
+                })
+                .map((t) => (
                 <DropdownMenuItem
                   key={t.id}
+                  disabled={t.status !== "active"}
                   onClick={async () => {
                     if (t.slug !== tenantSlug && (!dirty.current || (await confirmDiscard())))
                       switchTenant(t.slug);
@@ -443,14 +547,24 @@ function StudioShell() {
                       className={`size-3.5 shrink-0 ${t.slug === tenantSlug ? "text-primary opacity-100" : "opacity-0"}`}
                     />
                     <span className="truncate">{t.name}</span>
+                    {t.status !== "active" && <Badge variant="outline" className="text-2xs">{msg("已禁用")}</Badge>}
                   </div>
                   <span className="shrink-0 font-mono text-xs text-muted-foreground">@{t.slug}</span>
                 </DropdownMenuItem>
               ))}
-              {(tenants.data?.length ?? 0) > 0 && <DropdownMenuSeparator />}
+              <DropdownMenuSeparator />
               <DropdownMenuItem onClick={() => setCreateOpen(true)}>
                 <Plus className="size-4" />
                 <span>{msg("新建工作区")}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => {
+                  clearWorkspaceCache();
+                  setShowSelector(true);
+                }}
+              >
+                <Layers className="size-4" />
+                <span>{msg("管理工作空间")}</span>
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -556,8 +670,10 @@ function StudioShell() {
               </Button>
             )}
           </div>
+          <div className="flex shrink-0 items-center gap-2">
           {activeTenant && tab !== "deployments" && (
-            <div className="flex shrink-0 items-center gap-2">
+            <>
+
               <Button
                 variant="surface"
                 size="fit"
@@ -588,8 +704,23 @@ function StudioShell() {
                   {publishMut.isPending ? msg("发布中...") : msg("发布上线")} · {space.diff.changes.length}
                 </Button>
               )}
-            </div>
+            </>
           )}
+            <AccountMenu
+              user={me.data.user}
+              onLoggedOut={() => {
+                qc.clear();
+                setUnauthorized(true);
+                setShowSelector(true);
+                setTenantSlug("");
+                localStorage.removeItem("studio_tenant");
+              }}
+              onManageWorkspaces={() => {
+                clearWorkspaceCache();
+                setShowSelector(true);
+              }}
+            />
+          </div>
         </header>
 
         <DirtyContext.Provider value={dirty}>
@@ -597,28 +728,13 @@ function StudioShell() {
             {tenants.isPending ? (
               <p role="status">{msg("正在载入工作区…")}</p>
             ) : tenants.isError ? (
-              <form
-                className="mx-auto mt-16 max-w-md space-y-4"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const value = String(new FormData(e.currentTarget).get("token") ?? "").trim();
-                  if (value) {
-                    setAdminToken(value);
-                    qc.clear();
-                  }
-                  tenants.refetch();
-                }}
-              >
+              <div className="mx-auto mt-16 max-w-md space-y-4 text-center">
                 <h1>{msg("无法加载工作区")}</h1>
-                <p role="alert">{tenants.error.message}</p>
-                <Input
-                  name="token"
-                  type="password"
-                  aria-label={msg("管理凭据")}
-                  placeholder={msg("如需鉴权，输入管理 Token 并保存到此浏览器")}
-                />
-                <Button disabled={tenants.isFetching}>{msg("重新连接")}</Button>
-              </form>
+                <p role="alert" className="text-xs text-destructive">{tenants.error.message}</p>
+                <Button variant="outline" onClick={() => tenants.refetch()} disabled={tenants.isFetching}>
+                  {msg("重试")}
+                </Button>
+              </div>
             ) : !activeTenant ? (
               <div className="mx-auto mt-12 max-w-md">
                 <Card>
@@ -766,9 +882,9 @@ function StudioShell() {
                     dark={dark}
                   />
                 )}
-                {(tab === "api-docs" || tab === "coding-agent") && <ManagementMcpPage tenant={tenantSlug} />}
+                {tab === "ai-guide" && <AiGuidePage tenant={tenantSlug} />}
                 {tab === "logs" && <LogsPage tenant={tenantSlug} />}
-                {tab === "settings" && <SettingsPage key={tenantSlug} />}
+                {tab === "settings" && <SettingsPage key={tenantSlug} tenant={tenantSlug} />}
               </Suspense>
             )}
           </div>

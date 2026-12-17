@@ -2,9 +2,16 @@ export interface Tenant {
   id: string;
   slug: string;
   name: string;
+  description?: string;
+  createdBy?: string;
   status: string;
   createdAt: string;
   updatedAt: string;
+  counts?: { sources: number; tools: number; apps: number; endpoints: number };
+  sourceCount?: number;
+  toolCount?: number;
+  appCount?: number;
+  endpointCount?: number;
 }
 
 export interface SourceItem {

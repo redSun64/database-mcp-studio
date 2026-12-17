@@ -39,8 +39,9 @@ func (e EndpointRuntime) AllowsUIResource(uri string) bool {
 	return ok
 }
 
-// TenantRuntime is an immutable, reference-counted runtime snapshot for one tenant.
+// TenantRuntime is an immutable, reference-counted runtime snapshot for one workspace.
 type TenantRuntime struct {
+	WorkspaceID  string
 	TenantID     string
 	TenantSlug   string
 	Version      int
@@ -63,6 +64,7 @@ func newTenantRuntime(
 	endpoints map[string]EndpointRuntime,
 ) *TenantRuntime {
 	return &TenantRuntime{
+		WorkspaceID:  tenantID,
 		TenantID:     tenantID,
 		TenantSlug:   tenantSlug,
 		Version:      version,
@@ -123,10 +125,10 @@ func (r *TenantRuntime) RetireAndClose(timeout time.Duration) error {
 	return CloseAllSources(r.Sources)
 }
 
-// TenantRuntimeManager manages isolated per-tenant PrimitiveManagers and handles atomic hot-swaps.
+// TenantRuntimeManager manages isolated per-workspace PrimitiveManagers and handles atomic hot-swaps.
 type TenantRuntimeManager struct {
 	mu              sync.RWMutex
-	runtimes        map[string]*TenantRuntime // keyed by tenant slug
+	runtimes        map[string]*TenantRuntime // keyed by workspace (tenant) ID
 	cipher          *crypto.Cipher
 	logger          log.Logger
 	instrumentation *telemetry.Instrumentation
@@ -148,8 +150,11 @@ func NewManager(cipher *crypto.Cipher, logger log.Logger, instrumentation *telem
 // and asynchronously drains and closes the previous snapshot. If validation or source
 // initialization fails, the previously active runtime remains untouched.
 func (m *TenantRuntimeManager) Publish(ctx context.Context, snap store.TenantSnapshot, version int) (*TenantRuntime, error) {
+	if snap.Tenant.ID == "" {
+		return nil, fmt.Errorf("workspace ID is required")
+	}
 	if snap.Tenant.Status != "" && snap.Tenant.Status != store.TenantStatusActive {
-		return nil, fmt.Errorf("tenant %q is not active (status=%s)", snap.Tenant.Slug, snap.Tenant.Status)
+		return nil, fmt.Errorf("workspace %q is not active (status=%s)", snap.Tenant.Slug, snap.Tenant.Status)
 	}
 
 	initCtx := util.WithLogger(ctx, m.logger)
@@ -199,8 +204,8 @@ func (m *TenantRuntimeManager) Publish(ctx context.Context, snap store.TenantSna
 	next := newTenantRuntime(snap.Tenant.ID, snap.Tenant.Slug, version, pm, sourcesMap, endpoints)
 
 	m.mu.Lock()
-	prev := m.runtimes[snap.Tenant.Slug]
-	m.runtimes[snap.Tenant.Slug] = next
+	prev := m.runtimes[snap.Tenant.ID]
+	m.runtimes[snap.Tenant.ID] = next
 	m.mu.Unlock()
 
 	if prev != nil {
@@ -214,12 +219,21 @@ func (m *TenantRuntimeManager) Publish(ctx context.Context, snap store.TenantSna
 	return next, nil
 }
 
-// Acquire returns a reference-counted handle to the active TenantRuntime for tenantSlug.
+// Acquire returns a reference-counted handle to the active runtime for workspaceID.
 // Callers MUST call Release() on the returned runtime when done.
-func (m *TenantRuntimeManager) Acquire(tenantSlug string) (*TenantRuntime, bool) {
+func (m *TenantRuntimeManager) Acquire(workspaceID string) (*TenantRuntime, bool) {
 	for attempt := 0; attempt < 3; attempt++ {
 		m.mu.RLock()
-		rt, ok := m.runtimes[tenantSlug]
+		rt, ok := m.runtimes[workspaceID]
+		if !ok {
+			// Compatibility fallback for legacy callers that pass the workspace slug.
+			for _, candidate := range m.runtimes {
+				if candidate != nil && candidate.TenantSlug == workspaceID {
+					rt, ok = candidate, true
+					break
+				}
+			}
+		}
 		m.mu.RUnlock()
 		if !ok || rt == nil {
 			return nil, false
@@ -231,11 +245,21 @@ func (m *TenantRuntimeManager) Acquire(tenantSlug string) (*TenantRuntime, bool)
 	return nil, false
 }
 
-// RetireTenant removes and closes a tenant's active runtime if present.
-func (m *TenantRuntimeManager) RetireTenant(tenantSlug string) error {
+// RetireTenant removes and closes a workspace's active runtime if present.
+func (m *TenantRuntimeManager) RetireTenant(workspaceID string) error {
 	m.mu.Lock()
-	rt := m.runtimes[tenantSlug]
-	delete(m.runtimes, tenantSlug)
+	rt := m.runtimes[workspaceID]
+	if rt != nil {
+		delete(m.runtimes, workspaceID)
+	} else {
+		for key, candidate := range m.runtimes {
+			if candidate != nil && candidate.TenantSlug == workspaceID {
+				rt = candidate
+				delete(m.runtimes, key)
+				break
+			}
+		}
+	}
 	m.mu.Unlock()
 	if rt == nil {
 		return nil

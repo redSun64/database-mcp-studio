@@ -13,30 +13,53 @@ import type {
   TypeDescriptor,
 } from "@toolbox-studio/shared";
 
-const ADMIN_TOKEN_KEY = "toolbox_studio_admin_token";
-
-export function getAdminToken(): string {
-  return localStorage.getItem(ADMIN_TOKEN_KEY) ?? "";
+export interface AdminUser {
+  id: string;
+  username: string;
+  role: string;
+  enabled: boolean;
+  mustChangePassword?: boolean;
+  lastLoginAt?: string;
+  createdAt?: string;
 }
 
-export function setAdminToken(token: string) {
-  if (token) {
-    localStorage.setItem(ADMIN_TOKEN_KEY, token);
-  } else {
-    localStorage.removeItem(ADMIN_TOKEN_KEY);
-  }
+export interface AuthSessionItem {
+  id: string;
+  createdAt: string;
+  lastSeenAt: string;
+  expiresAt: string;
+  current: boolean;
+}
+
+export interface WorkspaceAPIKeyItem {
+  id: string;
+  workspaceId: string;
+  name: string;
+  tokenPrefix: string;
+  scopes: string[];
+  expiresAt?: string;
+  lastUsedAt?: string;
+  revokedAt?: string;
+  createdAt: string;
+}
+
+function readCookie(name: string): string {
+  if (typeof document === "undefined") return "";
+  const match = document.cookie.split("; ").find((row) => row.startsWith(`${name}=`));
+  return match ? decodeURIComponent(match.slice(name.length + 1)) : "";
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
+  const method = (init?.method ?? "GET").toUpperCase();
   if (!headers.has("Content-Type") && init?.body && !(init.body instanceof FormData)) {
     headers.set("Content-Type", "application/json");
   }
-  const token = getAdminToken();
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
+  if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+    const csrf = readCookie("studio_csrf");
+    if (csrf) headers.set("X-CSRF-Token", csrf);
   }
-  const resp = await fetch(`/api/v1${path}`, { ...init, headers });
+  const resp = await fetch(`/api/v1${path}`, { ...init, headers, credentials: "same-origin" });
   if (resp.status === 204) {
     return undefined as T;
   }
@@ -52,27 +75,88 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       typeof data === "object" && data !== null && "error" in data
         ? String((data as { error: unknown }).error)
         : `HTTP ${resp.status}`;
-    throw new Error(errMsg);
+    const err = new Error(errMsg) as Error & { status?: number };
+    err.status = resp.status;
+    if (resp.status === 401 && path !== "/auth/login" && typeof window !== "undefined") {
+      window.dispatchEvent(new Event("studio:unauthorized"));
+    }
+    throw err;
   }
   return data as T;
 }
 
+async function requestText(path: string): Promise<string> {
+  const headers = new Headers();
+  const resp = await fetch(`/api/v1${path}`, { headers, credentials: "same-origin" });
+  const text = await resp.text();
+  if (!resp.ok) {
+    throw new Error(text || `HTTP ${resp.status}`);
+  }
+  return text;
+}
+
 export const api = {
-  draft: (tenant: string) => request<{ revision: string; yaml: string }>(`/tenants/${tenant}/draft`),
-  editDraft: (tenant: string, body: FormData, preview: boolean) =>
+  login: (username: string, password: string) =>
+    request<{ user: AdminUser; csrfToken: string }>("/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    }),
+  logout: () => request<void>("/auth/logout", { method: "POST" }),
+  me: () => request<{ user: AdminUser; csrfToken?: string; legacy?: boolean }>("/auth/me"),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<void>("/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({ currentPassword, newPassword }),
+    }),
+  sessions: () => request<{ items: AuthSessionItem[] }>("/auth/sessions").then((r) => r.items),
+  revokeSession: (id: string) => request<void>(`/auth/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  listWorkspaces: () => request<{ items: Tenant[] }>("/workspaces").then((r) => r.items),
+  createWorkspace: (body: { slug: string; name: string; description?: string }) =>
+    request<Tenant>("/workspaces", { method: "POST", body: JSON.stringify(body) }),
+  updateWorkspace: (workspace: string, body: { name?: string; description?: string }) =>
+    request<Tenant>(`/workspaces/${encodeURIComponent(workspace)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  disableWorkspace: (workspace: string) =>
+    request<Tenant>(`/workspaces/${encodeURIComponent(workspace)}/disable`, { method: "POST" }),
+  enableWorkspace: (workspace: string) =>
+    request<Tenant>(`/workspaces/${encodeURIComponent(workspace)}/enable`, { method: "POST" }),
+
+  listWorkspaceAPIKeys: (workspace: string) =>
+    request<{ items: WorkspaceAPIKeyItem[] }>(`/workspaces/${encodeURIComponent(workspace)}/api-keys`).then((r) => r.items),
+  createWorkspaceAPIKey: (
+    workspace: string,
+    body: { name: string; scopes?: string[]; expiresAt?: string },
+  ) =>
+    request<{ key: WorkspaceAPIKeyItem; token: string }>(`/workspaces/${encodeURIComponent(workspace)}/api-keys`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  revokeWorkspaceAPIKey: (workspace: string, id: string) =>
+    request<void>(`/workspaces/${encodeURIComponent(workspace)}/api-keys/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+
+  draft: (workspace: string) => request<{ revision: string; yaml: string }>(`/workspaces/${workspace}/draft`),
+  editDraft: (workspace: string, body: FormData, preview: boolean) =>
     request<{ revision: string; changes: { action: string; kind: string; name: string }[] }>(
-      `/tenants/${tenant}/draft?preview=${preview}`,
+      `/workspaces/${workspace}/draft?preview=${preview}`,
       { method: "POST", body },
     ),
-  agents: (tenant: string) =>
-    request<{ id: string; name: string; testSource: string }[]>(`/tenants/${tenant}/agents`),
-  issueAgent: (tenant: string, name: string, testSource: string) =>
-    request<{ token: string }>(`/tenants/${tenant}/agents`, {
+  agents: (workspace: string) =>
+    request<{ id: string; name: string; testSource: string; createdAt?: string }[]>(`/workspaces/${workspace}/agents`),
+  issueAgent: (workspace: string, name: string, testSource: string) =>
+    request<{ token: string }>(`/workspaces/${workspace}/agents`, {
       method: "POST",
       body: JSON.stringify({ name, testSource }),
     }),
-  revokeAgent: (tenant: string, id: string) =>
-    request<void>(`/tenants/${tenant}/agents/${id}`, { method: "DELETE" }),
+  revokeAgent: (workspace: string, id: string) =>
+    request<void>(`/workspaces/${workspace}/agents/${id}`, { method: "DELETE" }),
+  getAIDevelopmentSkill: () => requestText("/skills/ai-development"),
+  getManagementStatus: () =>
+    request<{ enabled: boolean; tenant: string; tenantExists: boolean; url: string }>("/meta/management-mcp"),
 
   getSchemas: () =>
     request<{
@@ -81,44 +165,40 @@ export const api = {
       prebuiltTools?: Record<string, PrebuiltToolDescriptor[]>;
     }>("/meta/schemas"),
 
-  listTenants: () => request<{ items: Tenant[] }>("/tenants").then((r) => r.items),
-  createTenant: (body: { slug: string; name: string }) =>
-    request<Tenant>("/tenants", { method: "POST", body: JSON.stringify(body) }),
-
-  listSources: (tenant: string) =>
-    request<{ items: SourceItem[] }>(`/tenants/${tenant}/sources`).then((r) => r.items),
-  testSource: (tenant: string, body: { name: string; type: string; config: Record<string, unknown> }) =>
-    request<{ ok: boolean; latencyMs?: number; error?: string }>(`/tenants/${tenant}/sources/test`, {
+  listSources: (workspace: string) =>
+    request<{ items: SourceItem[] }>(`/workspaces/${workspace}/sources`).then((r) => r.items),
+  testSource: (workspace: string, body: { name: string; type: string; config: Record<string, unknown> }) =>
+    request<{ ok: boolean; latencyMs?: number; error?: string }>(`/workspaces/${workspace}/sources/test`, {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  testStoredSource: (tenant: string, name: string) =>
+  testStoredSource: (workspace: string, name: string) =>
     request<{ ok: boolean; latencyMs?: number; error?: string }>(
-      `/tenants/${tenant}/sources/${encodeURIComponent(name)}/test`,
+      `/workspaces/${workspace}/sources/${encodeURIComponent(name)}/test`,
       { method: "POST" },
     ),
   upsertSource: (
-    tenant: string,
+    workspace: string,
     version: string,
     body: { name: string; type: string; config: Record<string, unknown>; enabled?: boolean },
   ) =>
-    request<SourceItem>(`/tenants/${tenant}/sources`, {
+    request<SourceItem>(`/workspaces/${workspace}/sources`, {
       method: "POST",
       headers: { "X-Studio-Version": version },
       body: JSON.stringify(body),
     }),
-  deleteSource: (tenant: string, name: string) =>
-    request<void>(`/tenants/${tenant}/sources/${encodeURIComponent(name)}`, {
+  deleteSource: (workspace: string, name: string) =>
+    request<void>(`/workspaces/${workspace}/sources/${encodeURIComponent(name)}`, {
       method: "DELETE",
     }),
-  getSourceSchema: (tenant: string, name: string) =>
+  getSourceSchema: (workspace: string, name: string) =>
     request<{ source: string; supported: boolean; tables: TableSchema[] }>(
-      `/tenants/${tenant}/sources/${encodeURIComponent(name)}/schema`,
+      `/workspaces/${workspace}/sources/${encodeURIComponent(name)}/schema`,
     ),
 
-  listTools: (tenant: string) => request<{ items: ToolItem[] }>(`/tenants/${tenant}/tools`).then((r) => r.items),
+  listTools: (workspace: string) => request<{ items: ToolItem[] }>(`/workspaces/${workspace}/tools`).then((r) => r.items),
   upsertTool: (
-    tenant: string,
+    workspace: string,
     version: string,
     body: {
       name: string;
@@ -131,13 +211,13 @@ export const api = {
       enabled?: boolean;
     },
   ) =>
-    request<ToolItem>(`/tenants/${tenant}/tools`, {
+    request<ToolItem>(`/workspaces/${workspace}/tools`, {
       method: "POST",
       headers: { "X-Studio-Version": version },
       body: JSON.stringify(body),
     }),
   debugTool: (
-    tenant: string,
+    workspace: string,
     body: {
       name: string;
       type: string;
@@ -148,24 +228,24 @@ export const api = {
     },
   ) =>
     request<{ ok: boolean; result?: unknown; error?: string; durationMs: number }>(
-      `/tenants/${tenant}/tools/debug`,
+      `/workspaces/${workspace}/tools/debug`,
       { method: "POST", body: JSON.stringify(body) },
     ),
-  deleteTool: (tenant: string, name: string) =>
-    request<void>(`/tenants/${tenant}/tools/${encodeURIComponent(name)}`, {
+  deleteTool: (workspace: string, name: string) =>
+    request<void>(`/workspaces/${workspace}/tools/${encodeURIComponent(name)}`, {
       method: "DELETE",
     }),
 
-  listApps: (tenant: string) => request<{ items: AppItem[] }>(`/tenants/${tenant}/apps`).then((r) => r.items),
-  deleteApp: (tenant: string, name: string) =>
-    request<void>(`/tenants/${tenant}/apps/${encodeURIComponent(name)}`, {
+  listApps: (workspace: string) => request<{ items: AppItem[] }>(`/workspaces/${workspace}/apps`).then((r) => r.items),
+  deleteApp: (workspace: string, name: string) =>
+    request<void>(`/workspaces/${workspace}/apps/${encodeURIComponent(name)}`, {
       method: "DELETE",
     }),
 
-  listEndpoints: (tenant: string) =>
-    request<{ items: EndpointItem[] }>(`/tenants/${tenant}/endpoints`).then((r) => r.items),
+  listEndpoints: (workspace: string) =>
+    request<{ items: EndpointItem[] }>(`/workspaces/${workspace}/endpoints`).then((r) => r.items),
   upsertEndpoint: (
-    tenant: string,
+    workspace: string,
     version: string,
     body: {
       slug: string;
@@ -178,45 +258,45 @@ export const api = {
       enabled?: boolean;
     },
   ) =>
-    request<EndpointItem>(`/tenants/${tenant}/endpoints`, {
+    request<EndpointItem>(`/workspaces/${workspace}/endpoints`, {
       method: "POST",
       headers: { "X-Studio-Version": version },
       body: JSON.stringify(body),
     }),
-  deleteEndpoint: (tenant: string, slug: string) =>
-    request<void>(`/tenants/${tenant}/endpoints/${encodeURIComponent(slug)}`, {
+  deleteEndpoint: (workspace: string, slug: string) =>
+    request<void>(`/workspaces/${workspace}/endpoints/${encodeURIComponent(slug)}`, {
       method: "DELETE",
     }),
-  playgroundCall: (tenant: string, slug: string, rpcPayload: Record<string, unknown>) =>
-    request<Record<string, unknown>>(`/tenants/${tenant}/endpoints/${slug}/playground`, {
+  playgroundCall: (workspace: string, slug: string, rpcPayload: Record<string, unknown>) =>
+    request<Record<string, unknown>>(`/workspaces/${workspace}/endpoints/${slug}/playground`, {
       method: "POST",
       body: JSON.stringify(rpcPayload),
     }),
 
-  listTokens: (tenant: string, slug: string) =>
-    request<{ items: EndpointTokenMeta[] }>(`/tenants/${tenant}/endpoints/${slug}/tokens`).then((r) => r.items),
-  createToken: (tenant: string, slug: string, name: string) =>
-    request<{ token: string; metadata: EndpointTokenMeta }>(`/tenants/${tenant}/endpoints/${slug}/tokens`, {
+  listTokens: (workspace: string, slug: string) =>
+    request<{ items: EndpointTokenMeta[] }>(`/workspaces/${workspace}/endpoints/${slug}/tokens`).then((r) => r.items),
+  createToken: (workspace: string, slug: string, name: string) =>
+    request<{ token: string; metadata: EndpointTokenMeta }>(`/workspaces/${workspace}/endpoints/${slug}/tokens`, {
       method: "POST",
       body: JSON.stringify({ name }),
     }),
-  revokeToken: (tenant: string, slug: string, tokenId: string) =>
-    request<void>(`/tenants/${tenant}/endpoints/${slug}/tokens/${tokenId}`, {
+  revokeToken: (workspace: string, slug: string, tokenId: string) =>
+    request<void>(`/workspaces/${workspace}/endpoints/${slug}/tokens/${tokenId}`, {
       method: "DELETE",
     }),
 
-  publish: (tenant: string, baseRevision: string, message?: string) =>
-    request<DeploymentItem>(`/tenants/${tenant}/publish`, {
+  publish: (workspace: string, baseRevision: string, message?: string) =>
+    request<DeploymentItem>(`/workspaces/${workspace}/publish`, {
       method: "POST",
       body: JSON.stringify({ baseRevision, message: message ?? "" }),
     }),
-  rollback: (tenant: string, version: number) =>
-    request<DeploymentItem>(`/tenants/${tenant}/rollback`, {
+  rollback: (workspace: string, version: number) =>
+    request<DeploymentItem>(`/workspaces/${workspace}/rollback`, {
       method: "POST",
       body: JSON.stringify({ version }),
     }),
-  listDeployments: (tenant: string) =>
-    request<{ items: DeploymentItem[] }>(`/tenants/${tenant}/deployments`).then((r) => r.items),
-  listAuditLogs: (tenant: string) =>
-    request<{ items: AuditLogItem[] }>(`/tenants/${tenant}/audit-logs`).then((r) => r.items),
+  listDeployments: (workspace: string) =>
+    request<{ items: DeploymentItem[] }>(`/workspaces/${workspace}/deployments`).then((r) => r.items),
+  listAuditLogs: (workspace: string) =>
+    request<{ items: AuditLogItem[] }>(`/workspaces/${workspace}/audit-logs`).then((r) => r.items),
 };
