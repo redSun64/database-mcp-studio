@@ -489,6 +489,13 @@ func (h *APIHandler) openStoredSourceForTest(ctx context.Context, tenantID, sour
 				params["options"] = "-c default_transaction_read_only=on"
 			}
 			cfgMap["queryParams"] = params
+		case "mysql":
+			params, _ := cfgMap["queryParams"].(map[string]any)
+			if params == nil {
+				params = map[string]any{}
+			}
+			params["transaction_read_only"] = "1"
+			cfgMap["queryParams"] = params
 		}
 	}
 	cfgMap["name"] = srcRow.Name
@@ -599,10 +606,34 @@ func (h *APIHandler) executeTool(ctx context.Context, tenantID string, req debug
 	if readOnly {
 		switch req.Type {
 		case "sqlite-sql", "postgres-sql", "mysql-sql":
-			stmt, _ := req.Config["statement"].(string)
 			dialect := strings.TrimSuffix(req.Type, "-sql")
+			if err := validateReadOnlyTemplateParameters(req.Config["templateParameters"], dialect); err != nil {
+				return nil, err
+			}
+			stmt, _ := req.Config["statement"].(string)
 			if err := ValidateReadOnlySQL(dialect, stmt); err != nil {
 				return nil, err
+			}
+		default:
+			// Workspace keys and Agent Keys are restricted to the three
+			// read-only-engine SQL types above. A super administrator may
+			// still debug other tool types from Studio, but static SQL
+			// statements still get the defense-in-depth read-only guard.
+			p, _ := principalFromContext(ctx)
+			isAdmin := p.Kind == "admin" || p.Kind == "legacy_admin"
+			if !isAdmin {
+				return nil, fmt.Errorf("tool type %q is not allowed in read-only debug/test", req.Type)
+			}
+			if strings.HasSuffix(req.Type, "-sql") {
+				dialect := strings.TrimSuffix(req.Type, "-sql")
+				if err := validateReadOnlyTemplateParameters(req.Config["templateParameters"], dialect); err != nil {
+					return nil, err
+				}
+				if stmt, ok := req.Config["statement"].(string); ok && strings.TrimSpace(stmt) != "" {
+					if err := ValidateReadOnlySQL(dialect, stmt); err != nil {
+						return nil, err
+					}
+				}
 			}
 		}
 	}

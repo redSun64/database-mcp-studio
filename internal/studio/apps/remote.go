@@ -23,6 +23,7 @@ const (
 	defaultRemoteMaxBytes = 2 * 1024 * 1024 // 2 MB
 	defaultRemoteCacheTTL = 5 * time.Minute
 	maxRemoteRedirects    = 3
+	maxRemoteCacheEntries = 64
 )
 
 // RemoteSpec configures a remote trusted MCP App HTML resource.
@@ -166,10 +167,32 @@ func FetchRemoteUI(ctx context.Context, spec RemoteSpec) (string, error) {
 	}
 
 	body := string(raw)
+	now := time.Now()
 	remoteCacheMu.Lock()
+	for k, entry := range remoteCache {
+		if !now.Before(entry.expiresAt) {
+			delete(remoteCache, k)
+		}
+	}
+	for len(remoteCache) >= maxRemoteCacheEntries {
+		var oldestKey string
+		var oldestExp time.Time
+		first := true
+		for k, entry := range remoteCache {
+			if first || entry.expiresAt.Before(oldestExp) {
+				first = false
+				oldestKey = k
+				oldestExp = entry.expiresAt
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(remoteCache, oldestKey)
+	}
 	remoteCache[cacheKey] = cachedRemoteEntry{
 		body:      body,
-		expiresAt: time.Now().Add(defaultRemoteCacheTTL),
+		expiresAt: now.Add(defaultRemoteCacheTTL),
 	}
 	remoteCacheMu.Unlock()
 

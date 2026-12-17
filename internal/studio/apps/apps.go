@@ -84,11 +84,12 @@ func BuildResourceConfig(app store.App) (resources.ResourceConfig, error) {
 
 	case "remote":
 		var spec RemoteSpec
-		if err := json.Unmarshal([]byte(app.ConfigJSON), &spec); err != nil {
-			return nil, fmt.Errorf("invalid remote configJson for app %q: %w", app.Name, err)
-		}
-		if allowFlag, ok := readAllowPrivateFlag(app.ConfigJSON); ok {
-			spec.AllowPrivate = allowFlag
+		if trimmedCfg := strings.TrimSpace(app.ConfigJSON); trimmedCfg != "" {
+			dec := json.NewDecoder(strings.NewReader(trimmedCfg))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&spec); err != nil {
+				return nil, fmt.Errorf("invalid remote configJson for app %q: %w", app.Name, err)
+			}
 		}
 		base.Type = "remote_ui"
 		cfg := &RemoteResourceConfig{
@@ -104,14 +105,4 @@ func BuildResourceConfig(app store.App) (resources.ResourceConfig, error) {
 	default:
 		return nil, fmt.Errorf("unsupported app type %q for app %q", app.Type, app.Name)
 	}
-}
-
-// readAllowPrivateFlag reads a test-only private network opt-in flag.
-func readAllowPrivateFlag(raw string) (bool, bool) {
-	var m map[string]any
-	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		return false, false
-	}
-	v, ok := m["__allowPrivateTest"].(bool)
-	return v, ok
 }

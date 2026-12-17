@@ -169,3 +169,93 @@ func TestLoginLimiterBoundsMemory(t *testing.T) {
 		t.Fatalf("expired key still throttled: %v", retry)
 	}
 }
+
+func TestValidateReadOnlySQLConditionalCommentsAndDialects(t *testing.T) {
+	if err := ValidateReadOnlySQL("mysql", "SELECT /*!50000 1; DELETE FROM orders */"); err == nil {
+		t.Fatal("expected MySQL executable conditional comment to be rejected")
+	}
+	if err := ValidateReadOnlySQL("mysql", "SELECT /*M!100100 1; DELETE FROM orders */"); err == nil {
+		t.Fatal("expected MariaDB executable conditional comment to be rejected")
+	}
+	if err := ValidateReadOnlySQL("postgres", "SELECT 1 # DELETE FROM orders"); err == nil {
+		t.Fatal("expected # not to hide write keywords in PostgreSQL")
+	}
+	if err := ValidateReadOnlySQL("mysql", "SELECT 1--x; DELETE FROM orders"); err == nil {
+		t.Fatal("expected MySQL --x not to be treated as a comment and hide DELETE")
+	}
+}
+
+func TestValidateReadOnlyTemplateParameters(t *testing.T) {
+	valid := []any{map[string]any{
+		"name": "metric", "type": "string", "default": "single",
+		"allowedValues": []any{"single", "double"},
+	}}
+	if err := validateReadOnlyTemplateParameters(valid, "sqlite"); err != nil {
+		t.Fatalf("safe whitelist template parameter rejected: %v", err)
+	}
+	noWhitelist := []any{map[string]any{"name": "fragment", "type": "string"}}
+	if err := validateReadOnlyTemplateParameters(noWhitelist, "sqlite"); err == nil {
+		t.Fatal("template parameter without allowedValues was accepted")
+	}
+	for _, badValue := range []string{"1; DELETE FROM orders", "'; DELETE FROM orders; --", "/*!50000 DELETE FROM orders */", "1 -- comment"} {
+		bad := []any{map[string]any{
+			"name": "fragment", "type": "string", "allowedValues": []any{badValue},
+		}}
+		if err := validateReadOnlyTemplateParameters(bad, "mysql"); err == nil {
+			t.Fatalf("unsafe template value %q was accepted", badValue)
+		}
+	}
+	if err := validateReadOnlyTemplateParameters([]any{map[string]any{
+		"name": "limit", "type": "integer", "allowedValues": []any{10, 20},
+	}}, "postgres"); err != nil {
+		t.Fatalf("numeric whitelist template parameter rejected: %v", err)
+	}
+}
+
+func TestSessionLimitsAreBounded(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := newSSEManager(ctx)
+	for i := 0; i < maxSSESessions; i++ {
+		if !m.add(fmt.Sprintf("s-%d", i), &sseSession{done: make(chan struct{})}) {
+			t.Fatalf("add failed before reaching limit at %d", i)
+		}
+	}
+	if m.add("overflow", &sseSession{done: make(chan struct{})}) {
+		t.Fatal("SSE session limit did not reject overflow")
+	}
+	m.closeAll()
+
+	h := &MCPHandler{streamSessionTTL: time.Minute, streamSessions: make(map[string]streamSession)}
+	now := time.Now()
+	for i := 0; i < maxStreamSessions; i++ {
+		h.streamSessions[fmt.Sprintf("stream-%d", i)] = streamSession{
+			tenantID: "t", endpointSlug: "e", actor: "a", expiresAt: now.Add(time.Duration(i+1) * time.Second),
+		}
+	}
+	h.saveStreamSession("new-stream", "t", "e", "a", "2025-11-25")
+	if len(h.streamSessions) > maxStreamSessions {
+		t.Fatalf("stream session map exceeded limit: %d", len(h.streamSessions))
+	}
+	if _, ok := h.streamSessions["stream-0"]; ok {
+		t.Fatal("oldest stream session was not evicted")
+	}
+	if _, ok := h.streamSessions["new-stream"]; !ok {
+		t.Fatal("new stream session was not stored")
+	}
+}
+
+func TestClientIPTrustsProxyHeadersOnlyWhenEnabled(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
+	req.RemoteAddr = "10.0.0.2:44321"
+	req.Header.Set("X-Forwarded-For", "203.0.113.9, 10.0.0.2")
+
+	untrusted := &APIHandler{TrustProxyHeaders: false}
+	if got := untrusted.clientIP(req); got != "10.0.0.2" {
+		t.Fatalf("untrusted clientIP = %q, want 10.0.0.2", got)
+	}
+	trusted := &APIHandler{TrustProxyHeaders: true}
+	if got := trusted.clientIP(req); got != "203.0.113.9" {
+		t.Fatalf("trusted clientIP = %q, want 203.0.113.9", got)
+	}
+}

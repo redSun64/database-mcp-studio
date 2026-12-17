@@ -58,7 +58,11 @@ type sseManager struct {
 	ttl      time.Duration
 }
 
-const defaultSSESessionTTL = 10 * time.Minute
+const (
+	defaultSSESessionTTL = 10 * time.Minute
+	maxSSESessions       = 1024
+	maxStreamSessions    = 4096
+)
 
 func newSSEManager(ctx context.Context) *sseManager {
 	m := &sseManager{sessions: make(map[string]*sseSession), ttl: defaultSSESessionTTL}
@@ -78,14 +82,33 @@ func newSSEManager(ctx context.Context) *sseManager {
 	return m
 }
 
-func (m *sseManager) add(id string, s *sseSession) {
+func (m *sseManager) add(id string, s *sseSession) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.sessions == nil {
 		m.sessions = make(map[string]*sseSession)
 	}
-	s.lastActive = time.Now()
+	now := time.Now()
+	ttl := m.ttl
+	if ttl <= 0 {
+		ttl = defaultSSESessionTTL
+	}
+	if len(m.sessions) >= maxSSESessions {
+		for sid, existing := range m.sessions {
+			if existing == nil || now.Sub(existing.lastActive) > ttl {
+				delete(m.sessions, sid)
+				if existing != nil {
+					existing.close()
+				}
+			}
+		}
+		if len(m.sessions) >= maxSSESessions {
+			return false
+		}
+	}
+	s.lastActive = now
 	m.sessions[id] = s
+	return true
 }
 
 func (m *sseManager) get(id string) (*sseSession, bool) {
@@ -299,6 +322,22 @@ func (h *MCPHandler) saveStreamSession(id, tenantID, endpointSlug, actor, protoc
 			delete(h.streamSessions, sid)
 		}
 	}
+	for len(h.streamSessions) >= maxStreamSessions {
+		var oldestID string
+		var oldestExp time.Time
+		first := true
+		for sid, sess := range h.streamSessions {
+			if first || sess.expiresAt.Before(oldestExp) {
+				first = false
+				oldestID = sid
+				oldestExp = sess.expiresAt
+			}
+		}
+		if oldestID == "" {
+			break
+		}
+		delete(h.streamSessions, oldestID)
+	}
 	h.streamSessions[id] = streamSession{
 		tenantID: tenantID, endpointSlug: endpointSlug, actor: actor, protocolVersion: protocolVersion,
 		expiresAt: now.Add(h.streamTTL()),
@@ -471,10 +510,6 @@ func (h *MCPHandler) handleSSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-
 	sessionID := uuid.NewString()
 	sess := &sseSession{
 		writer:       w,
@@ -485,7 +520,14 @@ func (h *MCPHandler) handleSSE(w http.ResponseWriter, r *http.Request) {
 		endpointSlug: ep.Slug,
 		actor:        actor,
 	}
-	h.SSE.add(sessionID, sess)
+	if !h.SSE.add(sessionID, sess) {
+		http.Error(w, "too many active SSE sessions", http.StatusServiceUnavailable)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
 	defer h.SSE.remove(sessionID)
 	defer sess.close()
 

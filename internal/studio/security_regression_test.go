@@ -24,6 +24,29 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+func TestSecurityHeaders(t *testing.T) {
+	ctx := context.Background()
+	srv, ts, _ := newAuthStudio(t, func(cfg *studio.ServerConfig) { cfg.TrustProxyHeaders = true })
+	defer srv.Shutdown(ctx)
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/healthz", nil)
+	req.Header.Set("X-Forwarded-Proto", "https")
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	for header, want := range map[string]string{
+		"X-Content-Type-Options":    "nosniff",
+		"X-Frame-Options":           "DENY",
+		"Referrer-Policy":           "no-referrer",
+		"Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+	} {
+		if got := resp.Header.Get(header); got != want {
+			t.Fatalf("%s = %q, want %q", header, got, want)
+		}
+	}
+}
+
 func TestMasterKeyRequiresExplicitDevMode(t *testing.T) {
 	ctx := context.Background()
 	logger, _ := log.NewStdLogger(os.Stdout, os.Stderr, "error")

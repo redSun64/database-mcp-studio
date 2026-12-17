@@ -84,3 +84,16 @@ func TestTemplateAppTypeIsRemoved(t *testing.T) {
 		t.Fatalf("expected template apps to be rejected, got %v", err)
 	}
 }
+
+func TestBuildResourceConfigRejectsAllowPrivateJSONFlag(t *testing.T) {
+	app := store.App{
+		Name:       "ssrf_attempt",
+		URI:        "ui://ssrf-attempt",
+		Type:       "remote",
+		ConfigJSON: `{"url":"http://127.0.0.1:8080/internal","__allowPrivateTest":true}`,
+		Enabled:    true,
+	}
+	if _, err := BuildResourceConfig(app); err == nil {
+		t.Fatal("expected __allowPrivateTest flag in ConfigJSON to be rejected")
+	}
+}

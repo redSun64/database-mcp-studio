@@ -66,8 +66,15 @@ func NewLoginLimiter() *LoginLimiter {
 }
 
 func (l *LoginLimiter) RetryAfter(key string, now time.Time) time.Duration {
+	return l.RetryAfterLimit(key, 5, now)
+}
+
+func (l *LoginLimiter) RetryAfterLimit(key string, limit int, now time.Time) time.Duration {
 	if l == nil {
 		return 0
+	}
+	if limit <= 0 {
+		limit = 5
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -79,7 +86,7 @@ func (l *LoginLimiter) RetryAfter(key string, now time.Time) time.Duration {
 		delete(l.attempts, key)
 		return 0
 	}
-	if a.failures >= 5 {
+	if a.failures >= limit {
 		return a.resetAt.Sub(now)
 	}
 	return 0
@@ -146,6 +153,25 @@ func requestIP(r *http.Request) string {
 		return host
 	}
 	return strings.TrimSpace(r.RemoteAddr)
+}
+
+func (h *APIHandler) clientIP(r *http.Request) string {
+	if h != nil && h.TrustProxyHeaders {
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			for _, part := range strings.Split(xff, ",") {
+				candidate := strings.TrimSpace(part)
+				if ip := net.ParseIP(candidate); ip != nil {
+					return ip.String()
+				}
+			}
+		}
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+			if ip := net.ParseIP(xri); ip != nil {
+				return ip.String()
+			}
+		}
+	}
+	return requestIP(r)
 }
 
 func (h *APIHandler) isHTTPS(r *http.Request) bool {
@@ -455,9 +481,20 @@ func (h *APIHandler) login(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	usernameKey := strings.ToLower(strings.TrimSpace(req.Username))
-	limiterKeys := []string{"ip|" + requestIP(r), "account|" + usernameKey}
-	for _, key := range limiterKeys {
-		if retry := h.LoginLimiter.RetryAfter(key, now); retry > 0 {
+	ip := h.clientIP(r)
+	pairKey := "pair|" + ip + "|" + usernameKey
+	accountKey := "account|" + usernameKey
+	ipKey := "ip|" + ip
+	limiterKeys := []string{pairKey, accountKey, ipKey}
+	for _, check := range []struct {
+		key   string
+		limit int
+	}{
+		{key: pairKey, limit: 5},
+		{key: accountKey, limit: 20},
+		{key: ipKey, limit: 20},
+	} {
+		if retry := h.LoginLimiter.RetryAfterLimit(check.key, check.limit, now); retry > 0 {
 			w.Header().Set("Retry-After", strconvSeconds(retry))
 			writeError(w, r, http.StatusTooManyRequests, "too many login attempts; try again later")
 			return
@@ -519,7 +556,7 @@ func (h *APIHandler) audit(r *http.Request, entry store.AuditLog) {
 	if h.Store == nil {
 		return
 	}
-	entry.RequestIP = requestIP(r)
+	entry.RequestIP = h.clientIP(r)
 	entry.UserAgent = r.UserAgent()
 	if p, ok := principalFromContext(r.Context()); ok {
 		if p.Kind == "admin" && entry.ActorUserID == "" {
