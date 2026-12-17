@@ -85,7 +85,9 @@ func (s *Store) CreateWorkspaceAPIKey(ctx context.Context, workspaceID, name str
 		return WorkspaceAPIKey{}, "", err
 	}
 	if len(normalized) == 0 {
-		normalized = append([]string(nil), AllowedWorkspaceAPIScopes...)
+		// Least privilege: an API key created without explicit scopes can only
+		// read workspace metadata. draft:write and tool:debug must be granted.
+		normalized = []string{ScopeWorkspaceRead}
 	}
 	raw, prefix, hash, err := GenerateWorkspaceAPIKeyToken()
 	if err != nil {

@@ -118,6 +118,8 @@ func (h *APIHandler) disableWorkspace(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	unlock := h.lockWorkspace(t.ID)
+	defer unlock()
 	updated, err := h.Store.SetWorkspaceStatus(r.Context(), t.ID, store.TenantStatusDisabled)
 	if err != nil {
 		writeStoreErr(w, r, err)
@@ -126,6 +128,9 @@ func (h *APIHandler) disableWorkspace(w http.ResponseWriter, r *http.Request) {
 	if err := h.RuntimeMgr.RetireTenant(t.ID); err != nil {
 		writeError(w, r, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if h.OnWorkspaceDisabled != nil {
+		h.OnWorkspaceDisabled(t.ID)
 	}
 	h.audit(r, store.AuditLog{
 		TenantID: t.ID, Action: "workspace.disable", TargetType: "workspace", TargetID: t.ID, Status: "ok",
@@ -140,6 +145,8 @@ func (h *APIHandler) enableWorkspace(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, r, err)
 		return
 	}
+	unlock := h.lockWorkspace(t.ID)
+	defer unlock()
 	updated, err := h.Store.SetWorkspaceStatus(r.Context(), t.ID, store.TenantStatusActive)
 	if err != nil {
 		writeStoreErr(w, r, err)

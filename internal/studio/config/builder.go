@@ -136,6 +136,12 @@ func buildServerConfig(ctx context.Context, snap store.TenantSnapshot, cipher *c
 		if err != nil {
 			return cfg, nil, fmt.Errorf("tool %q configJson: %w", t.Name, err)
 		}
+		if cipher != nil {
+			rawMap, err = cipher.DecryptSensitiveMap(rawMap)
+			if err != nil {
+				return cfg, nil, fmt.Errorf("decrypt tool %q secrets: %w", t.Name, err)
+			}
+		}
 		rawMap["name"] = t.Name
 		rawMap["type"] = t.Type
 		rawMap["description"] = t.Description
@@ -308,6 +314,7 @@ func workspaceDocuments(snap store.TenantSnapshot, agent bool) ([]document, erro
 		if err != nil {
 			return nil, err
 		}
+		m = crypto.RedactSensitiveMap(m)
 		if t.AuthRequiredJSON != "" && t.AuthRequiredJSON != "[]" {
 			var auth []string
 			if err := json.Unmarshal([]byte(t.AuthRequiredJSON), &auth); err != nil {

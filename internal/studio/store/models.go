@@ -194,6 +194,18 @@ func HashToken(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// GenerateAgentKeyToken creates a new opaque Management MCP agent key token.
+// It uses a distinct agk_ prefix so agent keys can never be confused with
+// workspace REST API keys (wak_) or published Endpoint tokens (tbs_).
+func GenerateAgentKeyToken() (raw string, digest string, err error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", "", fmt.Errorf("generate agent key: %w", err)
+	}
+	raw = "agk_" + hex.EncodeToString(buf)
+	return raw, HashToken(raw), nil
+}
+
 // GenerateToken creates a new opaque Endpoint API token and its stored hash.
 func GenerateToken() (raw string, prefix string, hash string, err error) {
 	buf := make([]byte, 24)

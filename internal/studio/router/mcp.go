@@ -24,7 +24,6 @@ import (
 	"github.com/googleapis/mcp-toolbox/internal/server/mcp/jsonrpc"
 	mcputil "github.com/googleapis/mcp-toolbox/internal/server/mcp/util"
 	v20241105 "github.com/googleapis/mcp-toolbox/internal/server/mcp/v20241105"
-	v20250326 "github.com/googleapis/mcp-toolbox/internal/server/mcp/v20250326"
 	"github.com/googleapis/mcp-toolbox/internal/studio/runtime"
 	"github.com/googleapis/mcp-toolbox/internal/studio/store"
 	"github.com/googleapis/mcp-toolbox/internal/telemetry"
@@ -35,36 +34,44 @@ import (
 )
 
 type sseSession struct {
-	writer     http.ResponseWriter
-	flusher    http.Flusher
-	done       chan struct{}
-	eventQueue chan string
-	lastActive time.Time
+	writer       http.ResponseWriter
+	flusher      http.Flusher
+	done         chan struct{}
+	closeOnce    sync.Once
+	eventQueue   chan string
+	lastActive   time.Time
+	tenantID     string
+	endpointSlug string
+	actor        string
+}
+
+func (s *sseSession) close() {
+	if s == nil {
+		return
+	}
+	s.closeOnce.Do(func() { close(s.done) })
 }
 
 type sseManager struct {
 	mu       sync.Mutex
 	sessions map[string]*sseSession
+	ttl      time.Duration
 }
 
+const defaultSSESessionTTL = 10 * time.Minute
+
 func newSSEManager(ctx context.Context) *sseManager {
-	m := &sseManager{sessions: make(map[string]*sseSession)}
+	m := &sseManager{sessions: make(map[string]*sseSession), ttl: defaultSSESessionTTL}
 	go func() {
-		ticker := time.NewTicker(10 * time.Minute)
+		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
+				m.closeAll()
 				return
 			case <-ticker.C:
-				m.mu.Lock()
-				now := time.Now()
-				for id, sess := range m.sessions {
-					if now.Sub(sess.lastActive) > 10*time.Minute {
-						delete(m.sessions, id)
-					}
-				}
-				m.mu.Unlock()
+				m.expire(time.Now())
 			}
 		}
 	}()
@@ -74,6 +81,9 @@ func newSSEManager(ctx context.Context) *sseManager {
 func (m *sseManager) add(id string, s *sseSession) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.sessions == nil {
+		m.sessions = make(map[string]*sseSession)
+	}
 	s.lastActive = time.Now()
 	m.sessions[id] = s
 }
@@ -85,14 +95,89 @@ func (m *sseManager) get(id string) (*sseSession, bool) {
 	if !ok || s == nil {
 		return nil, false
 	}
-	s.lastActive = time.Now()
+	ttl := m.ttl
+	if ttl <= 0 {
+		ttl = defaultSSESessionTTL
+	}
+	now := time.Now()
+	if now.Sub(s.lastActive) > ttl {
+		delete(m.sessions, id)
+		s.close()
+		return nil, false
+	}
+	s.lastActive = now
 	return s, true
 }
 
 func (m *sseManager) remove(id string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	s := m.sessions[id]
 	delete(m.sessions, id)
+	m.mu.Unlock()
+	if s != nil {
+		s.close()
+	}
+}
+
+func (m *sseManager) expire(now time.Time) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ttl := m.ttl
+	if ttl <= 0 {
+		ttl = defaultSSESessionTTL
+	}
+	for id, sess := range m.sessions {
+		if sess == nil || now.Sub(sess.lastActive) > ttl {
+			delete(m.sessions, id)
+			if sess != nil {
+				sess.close()
+			}
+		}
+	}
+}
+
+func (m *sseManager) closeAll() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	sessions := m.sessions
+	m.sessions = make(map[string]*sseSession)
+	m.mu.Unlock()
+	for _, sess := range sessions {
+		if sess != nil {
+			sess.close()
+		}
+	}
+}
+
+func (m *sseManager) closeTenant(tenantID string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	var closing []*sseSession
+	for id, sess := range m.sessions {
+		if sess != nil && sess.tenantID == tenantID {
+			delete(m.sessions, id)
+			closing = append(closing, sess)
+		}
+	}
+	m.mu.Unlock()
+	for _, sess := range closing {
+		sess.close()
+	}
+}
+
+type streamSession struct {
+	tenantID        string
+	endpointSlug    string
+	actor           string
+	protocolVersion string
+	expiresAt       time.Time
 }
 
 // MCPHandler serves multi-tenant, per-endpoint MCP traffic under /mcp/{tenant}/{endpoint}.
@@ -106,6 +191,10 @@ type MCPHandler struct {
 	Logger                log.Logger
 	Instrumentation       *telemetry.Instrumentation
 	SSE                   *sseManager
+	TrustProxyHeaders     bool
+	streamMu              sync.Mutex
+	streamSessions        map[string]streamSession
+	streamSessionTTL      time.Duration
 }
 
 // NewMCPHandler constructs an MCPHandler with a background SSE cleanup loop tied to ctx.
@@ -123,7 +212,7 @@ func NewMCPHandler(
 	if maxBytes <= 0 {
 		maxBytes = 10 * 1024 * 1024
 	}
-	return &MCPHandler{
+	handler := &MCPHandler{
 		Version:               version,
 		MaxRequestBytes:       maxBytes,
 		EnableDraftSpecs:      enableDraftSpecs,
@@ -133,6 +222,33 @@ func NewMCPHandler(
 		Logger:                logger,
 		Instrumentation:       inst,
 		SSE:                   newSSEManager(ctx),
+		streamSessions:        make(map[string]streamSession),
+		streamSessionTTL:      defaultSSESessionTTL,
+	}
+	go handler.streamCleanup(ctx)
+	return handler
+}
+
+func (h *MCPHandler) streamCleanup(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			h.purgeExpiredStreamSessions(time.Now())
+		}
+	}
+}
+
+func (h *MCPHandler) purgeExpiredStreamSessions(now time.Time) {
+	h.streamMu.Lock()
+	defer h.streamMu.Unlock()
+	for sid, sess := range h.streamSessions {
+		if !now.Before(sess.expiresAt) {
+			delete(h.streamSessions, sid)
+		}
 	}
 }
 
@@ -145,16 +261,151 @@ func (h *MCPHandler) Router() chi.Router {
 		r.Get("/sse", h.handleSSE)
 		r.Get("/", h.handleMethodNotAllowed)
 		r.Post("/", h.handlePost)
-		r.Delete("/", func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
-		})
+		r.Delete("/", h.handleDelete)
 	})
 	return r
+}
+
+func supportsStreamSession(protocolVersion string) bool {
+	switch protocolVersion {
+	case "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28":
+		return true
+	default:
+		return false
+	}
 }
 
 func (h *MCPHandler) handleMethodNotAllowed(w http.ResponseWriter, r *http.Request) {
 	render.Status(r, http.StatusMethodNotAllowed)
 	render.JSON(w, r, jsonrpc.NewError(nil, jsonrpc.INVALID_REQUEST, "streaming GET is not supported on this endpoint; use POST or /sse", nil))
+}
+
+func (h *MCPHandler) streamTTL() time.Duration {
+	if h.streamSessionTTL > 0 {
+		return h.streamSessionTTL
+	}
+	return defaultSSESessionTTL
+}
+
+func (h *MCPHandler) saveStreamSession(id, tenantID, endpointSlug, actor, protocolVersion string) {
+	h.streamMu.Lock()
+	defer h.streamMu.Unlock()
+	if h.streamSessions == nil {
+		h.streamSessions = make(map[string]streamSession)
+	}
+	now := time.Now()
+	for sid, sess := range h.streamSessions {
+		if !now.Before(sess.expiresAt) {
+			delete(h.streamSessions, sid)
+		}
+	}
+	h.streamSessions[id] = streamSession{
+		tenantID: tenantID, endpointSlug: endpointSlug, actor: actor, protocolVersion: protocolVersion,
+		expiresAt: now.Add(h.streamTTL()),
+	}
+}
+
+func (h *MCPHandler) validateStreamSession(id, tenantID, endpointSlug, actor string) (string, bool) {
+	h.streamMu.Lock()
+	defer h.streamMu.Unlock()
+	sess, ok := h.streamSessions[id]
+	if !ok {
+		return "", false
+	}
+	if !time.Now().Before(sess.expiresAt) {
+		delete(h.streamSessions, id)
+		return "", false
+	}
+	if sess.tenantID != tenantID || sess.endpointSlug != endpointSlug || sess.actor != actor {
+		return "", false
+	}
+	sess.expiresAt = time.Now().Add(h.streamTTL())
+	h.streamSessions[id] = sess
+	return sess.protocolVersion, true
+}
+
+func (h *MCPHandler) streamSessionBelongsToOther(id, tenantID, endpointSlug, actor string) bool {
+	h.streamMu.Lock()
+	defer h.streamMu.Unlock()
+	sess, ok := h.streamSessions[id]
+	if !ok || !time.Now().Before(sess.expiresAt) {
+		return false
+	}
+	return sess.tenantID != tenantID || sess.endpointSlug != endpointSlug || sess.actor != actor
+}
+
+func (h *MCPHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
+	rt, ep, actor, status, authErr := h.authenticateAndAcquire(r)
+	if authErr != nil {
+		render.Status(r, status)
+		render.JSON(w, r, jsonrpc.NewError(nil, jsonrpc.INVALID_REQUEST, authErr.Error(), nil))
+		return
+	}
+	defer rt.Release()
+	sid := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
+	if sid == "" {
+		// Closing an old SSE session by query parameter is also supported, but
+		// only when the caller owns that endpoint-bound session.
+		if qid := r.URL.Query().Get("sessionId"); qid != "" {
+			sess, ok := h.SSE.get(qid)
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if sess.tenantID != rt.WorkspaceID || sess.endpointSlug != ep.Slug || sess.actor != actor {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			h.SSE.remove(qid)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if _, ok := h.validateStreamSession(sid, rt.WorkspaceID, ep.Slug, actor); !ok {
+		status := http.StatusNotFound
+		if h.streamSessionBelongsToOther(sid, rt.WorkspaceID, ep.Slug, actor) {
+			status = http.StatusForbidden
+		}
+		w.WriteHeader(status)
+		return
+	}
+	h.streamMu.Lock()
+	delete(h.streamSessions, sid)
+	h.streamMu.Unlock()
+	w.WriteHeader(http.StatusOK)
+}
+
+// CloseTenantSessions terminates live SSE and Streamable HTTP sessions for a
+// disabled workspace.
+func (h *MCPHandler) CloseTenantSessions(tenantID string) {
+	if h == nil {
+		return
+	}
+	if h.SSE != nil {
+		h.SSE.closeTenant(tenantID)
+	}
+	h.streamMu.Lock()
+	for sid, sess := range h.streamSessions {
+		if sess.tenantID == tenantID {
+			delete(h.streamSessions, sid)
+		}
+	}
+	h.streamMu.Unlock()
+}
+
+// CloseAllSessions terminates all client sessions during server shutdown.
+func (h *MCPHandler) CloseAllSessions() {
+	if h == nil {
+		return
+	}
+	if h.SSE != nil {
+		h.SSE.closeAll()
+	}
+	h.streamMu.Lock()
+	h.streamSessions = make(map[string]streamSession)
+	h.streamMu.Unlock()
 }
 
 func (h *MCPHandler) authenticateAndAcquire(r *http.Request) (*runtime.TenantRuntime, runtime.EndpointRuntime, string, int, error) {
@@ -226,25 +477,35 @@ func (h *MCPHandler) handleSSE(w http.ResponseWriter, r *http.Request) {
 
 	sessionID := uuid.NewString()
 	sess := &sseSession{
-		writer:     w,
-		flusher:    flusher,
-		done:       make(chan struct{}),
-		eventQueue: make(chan string, 100),
+		writer:       w,
+		flusher:      flusher,
+		done:         make(chan struct{}),
+		eventQueue:   make(chan string, 100),
+		tenantID:     rt.WorkspaceID,
+		endpointSlug: ep.Slug,
+		actor:        actor,
 	}
 	h.SSE.add(sessionID, sess)
 	defer h.SSE.remove(sessionID)
+	defer sess.close()
 
-	proto := r.Header.Get("X-Forwarded-Proto")
-	if proto == "" {
-		if r.TLS == nil {
-			proto = "http"
-		} else {
-			proto = "https"
+	proto := "http"
+	if r.TLS != nil {
+		proto = "https"
+	} else if h.TrustProxyHeaders {
+		if forwarded := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]); forwarded == "http" || forwarded == "https" {
+			proto = forwarded
+		}
+	}
+	host := r.Host
+	if h.TrustProxyHeaders {
+		if forwarded := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); forwarded != "" {
+			host = forwarded
 		}
 	}
 	q := r.URL.Query()
 	q.Set("sessionId", sessionID)
-	msgEndpoint := fmt.Sprintf("%s://%s/mcp/%s/%s?%s", proto, r.Host, rt.TenantSlug, ep.Slug, q.Encode())
+	msgEndpoint := fmt.Sprintf("%s://%s/mcp/%s/%s?%s", proto, host, rt.TenantSlug, ep.Slug, q.Encode())
 	_, _ = fmt.Fprintf(w, "event: endpoint\ndata: %s\n\n", msgEndpoint)
 	flusher.Flush()
 
@@ -263,8 +524,10 @@ func (h *MCPHandler) handleSSE(w http.ResponseWriter, r *http.Request) {
 		case evt := <-sess.eventQueue:
 			_, _ = fmt.Fprint(w, evt)
 			flusher.Flush()
+		case <-sess.done:
+			return
 		case <-r.Context().Done():
-			close(sess.done)
+			sess.close()
 			return
 		}
 	}
@@ -319,18 +582,34 @@ func (h *MCPHandler) handlePost(w http.ResponseWriter, r *http.Request) {
 
 	protocolVersion := ""
 	var sess *sseSession
+	inboundSessionID := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
+	if inboundSessionID != "" {
+		sessionProto, ok := h.validateStreamSession(inboundSessionID, rt.WorkspaceID, ep.Slug, actor)
+		if !ok {
+			status := http.StatusNotFound
+			if h.streamSessionBelongsToOther(inboundSessionID, rt.WorkspaceID, ep.Slug, actor) {
+				status = http.StatusForbidden
+			}
+			render.Status(r, status)
+			render.JSON(w, r, jsonrpc.NewError(nil, jsonrpc.INVALID_REQUEST, "mcp session not found, expired or not bound to this endpoint", nil))
+			return
+		}
+		protocolVersion = sessionProto
+	}
 	if sid := r.URL.Query().Get("sessionId"); sid != "" {
 		protocolVersion = v20241105.PROTOCOL_VERSION
 		var ok bool
 		sess, ok = h.SSE.get(sid)
 		if !ok {
 			render.Status(r, http.StatusBadRequest)
-			render.JSON(w, r, jsonrpc.NewError(nil, jsonrpc.INVALID_REQUEST, "sse session not available", nil))
+			render.JSON(w, r, jsonrpc.NewError(nil, jsonrpc.INVALID_REQUEST, "sse session not available or expired", nil))
 			return
 		}
-	}
-	if r.Header.Get("Mcp-Session-Id") != "" {
-		protocolVersion = v20250326.PROTOCOL_VERSION
+		if sess.tenantID != rt.WorkspaceID || sess.endpointSlug != ep.Slug || sess.actor != actor {
+			render.Status(r, http.StatusForbidden)
+			render.JSON(w, r, jsonrpc.NewError(nil, jsonrpc.FORBIDDEN, "sse session does not belong to this endpoint or principal", nil))
+			return
+		}
 	}
 	if hv := r.Header.Get("Mcp-Protocol-Version"); hv != "" {
 		protocolVersion = hv
@@ -378,8 +657,10 @@ func (h *MCPHandler) handlePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if negotiatedVer == v20250326.PROTOCOL_VERSION {
-		w.Header().Set("Mcp-Session-Id", uuid.NewString())
+	if supportsStreamSession(negotiatedVer) && procMethod == "initialize" {
+		newSessionID := uuid.NewString()
+		h.saveStreamSession(newSessionID, rt.WorkspaceID, ep.Slug, actor, negotiatedVer)
+		w.Header().Set("Mcp-Session-Id", newSessionID)
 	}
 
 	if sess != nil {

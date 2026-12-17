@@ -3,13 +3,16 @@ package router
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"path"
+	"reflect"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -31,26 +34,36 @@ import (
 
 // APIHandler serves the Studio control-plane REST API under /api/v1.
 type APIHandler struct {
-	uploads           uploadTickets
-	AgentEnabled      bool
-	ManagementTenant  string
-	ManagementURL     string
-	AdminToken        string
-	TrustedOrigins    []string
-	TrustProxyHeaders bool
-	SessionTTL        time.Duration
-	SessionIdle       time.Duration
-	LoginLimiter      *LoginLimiter
-	Store             *store.Store
-	Cipher            *crypto.Cipher
-	RuntimeMgr        *runtime.TenantRuntimeManager
-	Logger            log.Logger
-	Instrumentation   *telemetry.Instrumentation
+	uploads             uploadTickets
+	workspaceLocks      sync.Map // workspace ID -> *sync.Mutex
+	AgentEnabled        bool
+	ManagementTenant    string
+	ManagementURL       string
+	AdminToken          string
+	TrustedOrigins      []string
+	TrustProxyHeaders   bool
+	SessionTTL          time.Duration
+	SessionIdle         time.Duration
+	LoginLimiter        *LoginLimiter
+	Store               *store.Store
+	Cipher              *crypto.Cipher
+	RuntimeMgr          *runtime.TenantRuntimeManager
+	Logger              log.Logger
+	Instrumentation     *telemetry.Instrumentation
+	OnWorkspaceDisabled func(tenantID string)
 }
 
 // Router returns the chi router for /api/v1.
 func (h *APIHandler) Router() chi.Router {
 	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.Body != nil {
+				req.Body = http.MaxBytesReader(w, req.Body, 24<<20)
+			}
+			next.ServeHTTP(w, req)
+		})
+	})
 	r.Post("/auth/login", h.login)
 	r.Group(func(r chi.Router) {
 		r.Use(h.authMiddleware)
@@ -97,9 +110,10 @@ func (h *APIHandler) Router() chi.Router {
 func (h *APIHandler) registerWorkspaceResources(r chi.Router) {
 	r.Get("/draft", h.workspaceDraft)
 	r.Post("/draft", h.workspaceDraft)
-	r.Get("/agents", h.agentKeys)
-	r.Post("/agents", h.agentKeys)
-	r.Delete("/agents/{id}", h.agentKeys)
+	agents := requireAdmin(http.HandlerFunc(h.agentKeys))
+	r.Get("/agents", agents.ServeHTTP)
+	r.Post("/agents", agents.ServeHTTP)
+	r.Delete("/agents/{id}", agents.ServeHTTP)
 
 	r.Get("/sources", h.listSources)
 	r.Post("/sources", h.upsertSource)
@@ -241,13 +255,18 @@ func (h *APIHandler) upsertSource(w http.ResponseWriter, r *http.Request) {
 	if req.Config == nil {
 		req.Config = map[string]any{}
 	}
+	plainConfig, err := h.restoreStoredSecrets(r.Context(), t.ID, "source", strings.TrimSpace(req.Name), req.Config)
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
 
-	if err := studioconfig.ValidateSourceDatabase(req.Type, req.Config); err != nil {
+	if err := studioconfig.ValidateSourceDatabase(req.Type, plainConfig); err != nil {
 		writeError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 	// Validate against upstream strict source decoder before persisting.
-	valMap := cloneMap(req.Config)
+	valMap := cloneMap(plainConfig)
 	valMap["name"] = req.Name
 	valMap["type"] = req.Type
 	if _, err := server.UnmarshalYAMLSourceConfig(r.Context(), req.Name, valMap); err != nil {
@@ -255,10 +274,9 @@ func (h *APIHandler) upsertSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	encMap := req.Config
+	encMap := plainConfig
 	if h.Cipher != nil {
-		var err error
-		encMap, err = h.Cipher.EncryptSensitiveMap(req.Config)
+		encMap, err = h.Cipher.EncryptSensitiveMap(plainConfig)
 		if err != nil {
 			writeError(w, r, http.StatusInternalServerError, err.Error())
 			return
@@ -290,7 +308,7 @@ func (h *APIHandler) upsertSource(w http.ResponseWriter, r *http.Request) {
 		"id":        saved.ID,
 		"name":      saved.Name,
 		"type":      saved.Type,
-		"config":    crypto.RedactSensitiveMap(req.Config),
+		"config":    crypto.RedactSensitiveMap(plainConfig),
 		"enabled":   saved.Enabled,
 	})
 }
@@ -393,7 +411,57 @@ func (h *APIHandler) getMetaSchemas(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// restoreStoredSecrets replaces redaction masks with the decrypted values from
+// the existing source/tool row. A mask without a stored counterpart is rejected.
+func (h *APIHandler) restoreStoredSecrets(ctx context.Context, tenantID, kind, name string, incoming map[string]any) (map[string]any, error) {
+	var raw string
+	switch kind {
+	case "source":
+		if row, err := h.Store.GetSource(ctx, tenantID, name); err == nil {
+			raw = row.ConfigJSON
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+	case "tool":
+		if row, err := h.Store.GetTool(ctx, tenantID, name); err == nil {
+			raw = row.ConfigJSON
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+	}
+	var old map[string]any
+	if raw != "" {
+		if err := json.Unmarshal([]byte(raw), &old); err != nil {
+			return nil, fmt.Errorf("parse stored configuration: %w", err)
+		}
+		if h.Cipher != nil {
+			var err error
+			old, err = h.Cipher.DecryptSensitiveMap(old)
+			if err != nil {
+				return nil, fmt.Errorf("decrypt stored configuration: %w", err)
+			}
+		}
+	} else {
+		old = nil
+	}
+	restored, err := crypto.RestoreMasked(incoming, old)
+	if err != nil {
+		return nil, fmt.Errorf("restore redacted credentials: %w", err)
+	}
+	out, ok := restored.(map[string]any)
+	if !ok {
+		return nil, errors.New("configuration must be a JSON object")
+	}
+	return out, nil
+}
+
 func (h *APIHandler) openStoredSource(ctx context.Context, tenantID, sourceName string) (sources.Source, error) {
+	return h.openStoredSourceForTest(ctx, tenantID, sourceName, false)
+}
+
+// openStoredSourceForTest opens a source and, when readOnly is requested,
+// enables engine-level read-only settings where the driver supports them.
+func (h *APIHandler) openStoredSourceForTest(ctx context.Context, tenantID, sourceName string, readOnly bool) (sources.Source, error) {
 	srcRow, err := h.Store.GetSource(ctx, tenantID, sourceName)
 	if err != nil {
 		return nil, err
@@ -408,6 +476,21 @@ func (h *APIHandler) openStoredSource(ctx context.Context, tenantID, sourceName 
 			return nil, fmt.Errorf("decrypt source secrets: %w", err)
 		}
 	}
+	if readOnly {
+		switch srcRow.Type {
+		case "postgres":
+			params, _ := cfgMap["queryParams"].(map[string]any)
+			if params == nil {
+				params = map[string]any{}
+			}
+			if existing, _ := params["options"].(string); existing != "" {
+				params["options"] = existing + " -c default_transaction_read_only=on"
+			} else {
+				params["options"] = "-c default_transaction_read_only=on"
+			}
+			cfgMap["queryParams"] = params
+		}
+	}
 	cfgMap["name"] = srcRow.Name
 	cfgMap["type"] = srcRow.Type
 	sc, err := server.UnmarshalYAMLSourceConfig(ctx, srcRow.Name, cfgMap)
@@ -415,7 +498,22 @@ func (h *APIHandler) openStoredSource(ctx context.Context, tenantID, sourceName 
 		return nil, err
 	}
 	initCtx := util.WithUserAgent(ctx, "toolbox-studio")
-	return sc.Initialize(initCtx, h.Instrumentation.Tracer)
+	src, err := sc.Initialize(initCtx, h.Instrumentation.Tracer)
+	if err != nil {
+		return nil, err
+	}
+	if readOnly {
+		if sqliteSrc, ok := src.(interface{ SQLiteDB() *sql.DB }); ok {
+			if db := sqliteSrc.SQLiteDB(); db != nil {
+				db.SetMaxOpenConns(1)
+				if _, err := db.ExecContext(ctx, "PRAGMA query_only = ON"); err != nil {
+					_ = runtime.CloseSource(src)
+					return nil, fmt.Errorf("enable sqlite query_only: %w", err)
+				}
+			}
+		}
+	}
+	return src, nil
 }
 
 func (h *APIHandler) getSourceSchema(w http.ResponseWriter, r *http.Request) {
@@ -461,19 +559,25 @@ func (h *APIHandler) debugTool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req debugInput
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	result, err := h.executeTool(r.Context(), t.ID, req)
+	result, err := h.executeTool(r.Context(), t.ID, req, true)
 	if err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, object{"ok": false, "error": err.Error()})
 		return
 	}
+	data, _ := json.Marshal(result)
+	if len(data) > 1<<20 {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, object{"ok": false, "error": "debug result exceeds 1 MiB; add filters or LIMIT"})
+		return
+	}
 	render.JSON(w, r, result)
 }
-func (h *APIHandler) executeTool(ctx context.Context, tenantID string, req debugInput) (object, error) {
+func (h *APIHandler) executeTool(ctx context.Context, tenantID string, req debugInput, readOnly bool) (object, error) {
 	var err error
 	// Match MCP decoding: preserve integer arguments without changing how the
 	// YAML-backed configuration (including parameter defaults) is decoded.
@@ -491,6 +595,16 @@ func (h *APIHandler) executeTool(ctx context.Context, tenantID string, req debug
 	}
 	if req.Config == nil {
 		req.Config = map[string]any{}
+	}
+	if readOnly {
+		switch req.Type {
+		case "sqlite-sql", "postgres-sql", "mysql-sql":
+			stmt, _ := req.Config["statement"].(string)
+			dialect := strings.TrimSuffix(req.Type, "-sql")
+			if err := ValidateReadOnlySQL(dialect, stmt); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	valMap := cloneMap(req.Config)
@@ -511,7 +625,7 @@ func (h *APIHandler) executeTool(ctx context.Context, tenantID string, req debug
 
 	var src sources.Source
 	if req.SourceName != "" {
-		src, err = h.openStoredSource(execCtx, tenantID, req.SourceName)
+		src, err = h.openStoredSourceForTest(execCtx, tenantID, req.SourceName, readOnly)
 		if err != nil {
 			return nil, err
 		}
@@ -540,7 +654,25 @@ func (h *APIHandler) executeTool(ctx context.Context, tenantID string, req debug
 	if tbErr != nil {
 		return nil, tbErr
 	}
-	return object{"ok": true, "result": result, "durationMs": durationMs}, nil
+	out := object{"ok": true, "result": result, "durationMs": durationMs}
+	if limited, truncated := limitResultRows(result, 200); truncated {
+		out["result"] = limited
+		out["truncated"] = true
+		out["rowLimit"] = 200
+	}
+	return out, nil
+}
+
+// limitResultRows bounds tabular results from debug/test executions.
+func limitResultRows(result any, max int) (any, bool) {
+	if result == nil || max <= 0 {
+		return result, false
+	}
+	v := reflect.ValueOf(result)
+	if v.Kind() != reflect.Slice || v.IsNil() || v.Len() <= max {
+		return result, false
+	}
+	return v.Slice(0, max).Interface(), true
 }
 
 func (h *APIHandler) playgroundEndpoint(w http.ResponseWriter, r *http.Request) {
@@ -606,6 +738,9 @@ func (h *APIHandler) listTools(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, err.Error())
 		return
 	}
+	for i := range items {
+		items[i].ConfigJSON = crypto.RedactJSON(items[i].ConfigJSON)
+	}
 	render.JSON(w, r, map[string]any{"items": items})
 }
 
@@ -631,8 +766,13 @@ func (h *APIHandler) upsertTool(w http.ResponseWriter, r *http.Request) {
 	if req.Config == nil {
 		req.Config = map[string]any{}
 	}
+	plainConfig, err := h.restoreStoredSecrets(r.Context(), t.ID, "tool", strings.TrimSpace(req.Name), req.Config)
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
 
-	valMap := cloneMap(req.Config)
+	valMap := cloneMap(plainConfig)
 	valMap["name"] = req.Name
 	valMap["type"] = req.Type
 	valMap["description"] = req.Description
@@ -674,7 +814,15 @@ func (h *APIHandler) upsertTool(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	cfgBytes, _ := json.Marshal(req.Config)
+	cfgBytes, _ := json.Marshal(plainConfig)
+	if h.Cipher != nil {
+		encrypted, encErr := h.Cipher.EncryptSensitiveMap(plainConfig)
+		if encErr != nil {
+			writeError(w, r, http.StatusInternalServerError, encErr.Error())
+			return
+		}
+		cfgBytes, _ = json.Marshal(encrypted)
+	}
 	authBytes, _ := json.Marshal(req.AuthRequired)
 	if len(req.AuthRequired) == 0 {
 		authBytes = []byte("[]")
@@ -700,6 +848,7 @@ func (h *APIHandler) upsertTool(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, r, err)
 		return
 	}
+	saved.ConfigJSON = crypto.RedactJSON(saved.ConfigJSON)
 	render.JSON(w, r, saved)
 }
 
@@ -964,8 +1113,13 @@ func (h *APIHandler) publishTenant(w http.ResponseWriter, r *http.Request) {
 		BaseRevision string `json:"baseRevision"`
 		Message      string `json:"message"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, r, http.StatusBadRequest, "invalid publish request")
+		return
+	}
 
+	unlock := h.lockWorkspace(t.ID)
+	defer unlock()
 	snap, err := h.Store.BuildTenantSnapshot(r.Context(), t.ID)
 	if err != nil {
 		writeStoreErr(w, r, err)
@@ -975,16 +1129,23 @@ func (h *APIHandler) publishTenant(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, 409, studioconfig.ErrStale.Error())
 		return
 	}
-	dep, err := h.publishSnapshot(r.Context(), t.ID, snap, req.Message)
+	dep, err := h.publishSnapshotLocked(r.Context(), t.ID, snap, req.Message)
 	if err != nil {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, map[string]any{
 			"error":      err.Error(),
-			"deployment": dep,
+			"deployment": sanitizeDeployment(dep),
 		})
 		return
 	}
-	render.JSON(w, r, dep)
+	render.JSON(w, r, sanitizeDeployment(dep))
+}
+
+func (h *APIHandler) lockWorkspace(workspaceID string) func() {
+	value, _ := h.workspaceLocks.LoadOrStore(workspaceID, &sync.Mutex{})
+	mu := value.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 func (h *APIHandler) rollbackTenant(w http.ResponseWriter, r *http.Request) {
@@ -1019,25 +1180,59 @@ func (h *APIHandler) rollbackTenant(w http.ResponseWriter, r *http.Request) {
 		render.Status(r, http.StatusBadRequest)
 		render.JSON(w, r, map[string]any{
 			"error":      err.Error(),
-			"deployment": dep,
+			"deployment": sanitizeDeployment(dep),
 		})
 		return
 	}
-	render.JSON(w, r, dep)
+	render.JSON(w, r, sanitizeDeployment(dep))
 }
 
 func (h *APIHandler) publishSnapshot(ctx context.Context, tenantID string, snap store.TenantSnapshot, message string) (store.Deployment, error) {
-	start := time.Now()
-	// Estimate next version by recording only after validation or recording failed attempt cleanly.
-	deps, err := h.Store.ListDeployments(ctx, tenantID)
-	if err != nil {
-		return store.Deployment{}, err
-	}
-	nextVersion := 1
-	if len(deps) > 0 {
-		nextVersion = deps[0].Version + 1
-	}
+	unlock := h.lockWorkspace(tenantID)
+	defer unlock()
+	return h.publishSnapshotLocked(ctx, tenantID, snap, message)
+}
 
+// encryptSnapshotSecrets upgrades legacy plaintext configs before a snapshot is
+// persisted or passed to runtime building. Already-encrypted values are left as-is.
+func (h *APIHandler) encryptSnapshotSecrets(snap store.TenantSnapshot) (store.TenantSnapshot, error) {
+	if h.Cipher == nil {
+		return snap, nil
+	}
+	encryptRaw := func(raw string) (string, error) {
+		var m map[string]any
+		if raw == "" {
+			return "{}", nil
+		}
+		if err := json.Unmarshal([]byte(raw), &m); err != nil {
+			return "", err
+		}
+		enc, err := h.Cipher.EncryptSensitiveMap(m)
+		if err != nil {
+			return "", err
+		}
+		b, err := json.Marshal(enc)
+		return string(b), err
+	}
+	for i := range snap.Sources {
+		raw, err := encryptRaw(snap.Sources[i].ConfigJSON)
+		if err != nil {
+			return snap, fmt.Errorf("encrypt source %q secrets: %w", snap.Sources[i].Name, err)
+		}
+		snap.Sources[i].ConfigJSON = raw
+	}
+	for i := range snap.Tools {
+		raw, err := encryptRaw(snap.Tools[i].ConfigJSON)
+		if err != nil {
+			return snap, fmt.Errorf("encrypt tool %q secrets: %w", snap.Tools[i].Name, err)
+		}
+		snap.Tools[i].ConfigJSON = raw
+	}
+	return snap, nil
+}
+
+func (h *APIHandler) publishSnapshotLocked(ctx context.Context, tenantID string, snap store.TenantSnapshot, message string) (store.Deployment, error) {
+	start := time.Now()
 	actor := actorFromContext(ctx)
 	if actor == "" {
 		actor = "api"
@@ -1046,7 +1241,12 @@ func (h *APIHandler) publishSnapshot(ctx context.Context, tenantID string, snap 
 	if p, ok := principalFromContext(ctx); ok && p.Kind == "admin" {
 		actorUserID = p.User.ID
 	}
-	if _, err := h.RuntimeMgr.Publish(ctx, snap, nextVersion); err != nil {
+	snap, err := h.encryptSnapshotSecrets(snap)
+	if err != nil {
+		return store.Deployment{}, err
+	}
+	candidate, err := h.RuntimeMgr.Build(ctx, snap)
+	if err != nil {
 		failedDep, recErr := h.Store.RecordDeployment(ctx, tenantID, snap, store.DeploymentStatusFailed, err.Error(), actor)
 		if recErr == nil {
 			_ = h.Store.AppendAuditLog(ctx, store.AuditLog{
@@ -1063,10 +1263,15 @@ func (h *APIHandler) publishSnapshot(ctx context.Context, tenantID string, snap 
 		return failedDep, err
 	}
 
+	// Persist first, then activate the already-validated candidate. If the DB
+	// write fails, the existing live runtime is never swapped or damaged.
 	dep, err := h.Store.RecordDeployment(ctx, tenantID, snap, store.DeploymentStatusPublished, message, actor)
 	if err != nil {
+		h.RuntimeMgr.Discard(candidate)
 		return store.Deployment{}, err
 	}
+	h.RuntimeMgr.Activate(candidate, dep.Version)
+
 	_ = h.Store.AppendAuditLog(ctx, store.AuditLog{
 		TenantID:    tenantID,
 		Actor:       actor,
@@ -1080,6 +1285,32 @@ func (h *APIHandler) publishSnapshot(ctx context.Context, tenantID string, snap 
 	return dep, nil
 }
 
+// sanitizeDeployment returns a response copy whose snapshot has redacted
+// source/tool credentials. Stored snapshots themselves keep ciphertext only.
+func sanitizeDeployment(dep store.Deployment) store.Deployment {
+	if dep.SnapshotJSON == "" {
+		return dep
+	}
+	var snap store.TenantSnapshot
+	if err := json.Unmarshal([]byte(dep.SnapshotJSON), &snap); err != nil {
+		dep.SnapshotJSON = "{}"
+		return dep
+	}
+	for i := range snap.Sources {
+		snap.Sources[i].ConfigJSON = crypto.RedactJSON(snap.Sources[i].ConfigJSON)
+	}
+	for i := range snap.Tools {
+		snap.Tools[i].ConfigJSON = crypto.RedactJSON(snap.Tools[i].ConfigJSON)
+	}
+	clean, err := json.Marshal(snap)
+	if err != nil {
+		dep.SnapshotJSON = "{}"
+		return dep
+	}
+	dep.SnapshotJSON = string(clean)
+	return dep
+}
+
 func (h *APIHandler) listDeployments(w http.ResponseWriter, r *http.Request) {
 	t, ok := h.resolveTenant(w, r)
 	if !ok {
@@ -1089,6 +1320,9 @@ func (h *APIHandler) listDeployments(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, err.Error())
 		return
+	}
+	for i := range items {
+		items[i] = sanitizeDeployment(items[i])
 	}
 	render.JSON(w, r, map[string]any{"items": items})
 }

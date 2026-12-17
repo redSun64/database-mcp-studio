@@ -25,16 +25,16 @@ func agentTools() []object {
 		}
 		return object{"name": name, "description": desc, "inputSchema": schema}
 	}
-	edit := object{"yaml": str, "baseRevision": str, "mode": object{"enum": []string{"merge", "replace"}}}
+	edit := object{"yaml": str, "baseRevision": str, "mode": object{"type": "string", "enum": []string{"merge", "replace"}, "default": "merge"}}
 	return []object{
-		tool("get_workspace", "Start here. List workspace files, sources, tools, groups, test grant and draft revision.", object{}),
-		tool("get_yaml", "Read Toolbox YAML, optionally filtered by kind and name. Source secrets and connection settings are omitted.", object{"kind": str, "name": str}),
-		tool("get_schema", "Read database table and column metadata. Does not execute user SQL.", object{"source": str}, "source"),
-		tool("get_reference", "Get the Database MCP Studio AI development Skill: business code analysis rules, Toolbox YAML conventions and management workflow.", object{}),
-		tool("validate_yaml", "Validate a proposed YAML edit and return changes without committing. Use current revision.", edit, "baseRevision", "yaml"),
-		tool("update_yaml", "Save draft YAML only. Merge by default. No credential changes, deletion or publication. Reload after conflicts.", edit, "baseRevision", "yaml"),
-		tool("prepare_file_upload", "Prepare one 5-minute PUT of self-contained HTML to this server. Upload saves a draft and returns the next revision.", object{"name": str, "path": str, "baseRevision": str}, "name", "path", "baseRevision"),
-		tool("test_tool", "Execute a saved SQL draft on the explicitly granted test source. Requires a read-only database account. Results may contain business data.", object{"name": str, "arguments": object{"type": "object"}, "baseRevision": str}, "name", "baseRevision"),
+		tool("get_workspace", "Start here. Returns the current workspace slug, draft revision, enabled sources/tools/resources/groups and the explicit testSource grant. Read-only.", object{}, []string{}...),
+		tool("get_yaml", "Read draft YAML, optionally filtered by kind and name. Source credentials and sensitive tool configuration values are masked or omitted. Read-only.", object{"kind": object{"type": "string", "enum": []string{"source", "tool", "resource", "group"}}, "name": str}),
+		tool("get_schema", "Read live table, view and column metadata for a database source in this workspace. Does not execute user SQL. Read-only.", object{"source": str}, "source"),
+		tool("get_reference", "Get the Database MCP Studio AI development Skill: business code analysis rules, Toolbox YAML conventions and the management workflow. Read-only.", object{}),
+		tool("validate_yaml", "Validate a proposed multi-document YAML edit against this draft revision and return add/update changes without writing. Deletes and credential changes are rejected for agents. Read-only.", edit, "baseRevision", "yaml"),
+		tool("update_yaml", "Save draft YAML only after validating it. Merge is the default; replace cannot delete resources as an agent. Returns the new revision. Agents cannot change credentials, authRequired, existing tool source bindings, delete resources or publish.", edit, "baseRevision", "yaml"),
+		tool("prepare_file_upload", "Create a one-time 5-minute upload capability bound to this workspace, agent key, resource name/path and baseRevision for PUT of self-contained HTML (max 2 MiB). Uploading saves the draft and returns the next revision.", object{"name": str, "path": str, "baseRevision": str}, "name", "path", "baseRevision"),
+		tool("test_tool", "Execute a saved SQL draft on the explicitly granted testSource. SQL is validated read-only and SQLite uses query_only; database account must also be read-only. Results may contain business data. Side effect: runs a real query and appends an audit log.", object{"name": str, "arguments": object{"type": "object"}, "baseRevision": str}, "name", "baseRevision"),
 	}
 }
 
@@ -163,7 +163,14 @@ func (h *APIHandler) agentCall(ctx context.Context, t store.Tenant, key store.Ag
 		if json.Unmarshal([]byte(v.ConfigJSON), &cfg) != nil {
 			return nil, errors.New("invalid tool configuration")
 		}
-		result, err := h.executeTool(ctx, t.ID, debugInput{Name: v.Name, Description: v.Description, Type: v.Type, SourceName: v.SourceName, Config: cfg, Arguments: input.Arguments})
+		if h.Cipher != nil {
+			decrypted, decErr := h.Cipher.DecryptSensitiveMap(cfg)
+			if decErr != nil {
+				return nil, errors.New("cannot decrypt tool configuration")
+			}
+			cfg = decrypted
+		}
+		result, err := h.executeTool(ctx, t.ID, debugInput{Name: v.Name, Description: v.Description, Type: v.Type, SourceName: v.SourceName, Config: cfg, Arguments: input.Arguments}, true)
 		status := "ok"
 		if err != nil {
 			status = "failed"

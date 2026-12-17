@@ -23,7 +23,7 @@ func (s *Store) AgentKeys(ctx context.Context, id string) ([]AgentKey, error) {
 	return rows, err
 }
 func (s *Store) IssueAgentKey(ctx context.Context, id, name, source string) (string, error) {
-	raw, _, digest, err := GenerateToken()
+	raw, digest, err := GenerateAgentKeyToken()
 	if err != nil {
 		return "", err
 	}

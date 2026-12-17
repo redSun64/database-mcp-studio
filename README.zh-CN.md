@@ -123,7 +123,7 @@ go build -o database-mcp-studio.exe ./cmd/studio
 默认元数据库为当前目录下的 `toolbox-studio.db`，与工具访问的业务数据库相互独立。可通过 `--db-driver postgres` 和 `--db-dsn` 使用 PostgreSQL 存储元数据；Admin CLI 使用 `--studio-db-driver` / `--studio-db-dsn` 指向同一个数据库。
 
 > [!WARNING]
-> **默认配置仅供本机演示：** 未设置 `TOOLBOX_STUDIO_MASTER_KEY` 时会使用开发回退密钥；管理 API 不再允许匿名访问，必须先初始化超级管理员并登录。配置好 TLS 和可信 Origin 之前，请将服务保持在回环地址或可信网络边界内。保存真实凭据前请阅读下方部署注意事项。
+> **默认配置仅供显式本机开发：** 未设置 `TOOLBOX_STUDIO_MASTER_KEY` 时服务会拒绝启动；只有显式开启 `TOOLBOX_STUDIO_DEV_MODE=true` 或 `--studio-dev-mode` 才会使用开发回退密钥。管理 API 不再允许匿名访问，必须先初始化超级管理员并登录。配置好 TLS 和可信 Origin 之前，请将服务保持在回环地址或可信网络边界内。保存真实凭据前请阅读下方部署注意事项。
 
 ## 认证与工作空间
 
@@ -185,10 +185,11 @@ go build -o database-mcp-studio.exe ./cmd/studio
 
 ## 部署注意事项
 
-- 保存真实连接信息前，设置并单独备份持久化的 `TOOLBOX_STUDIO_MASTER_KEY`。直接更换密钥会导致旧连接信息无法解密。
+- 保存真实连接信息前，设置并单独备份持久化的 `TOOLBOX_STUDIO_MASTER_KEY`。未配置或使用内置开发密钥时生产模式会拒绝启动。轮换密钥时先把旧密钥放入 `TOOLBOX_STUDIO_MASTER_KEY_PREVIOUS`（逗号分隔）再设置新主密钥，旧密文可继续解密并在下次保存时改用新主密钥重新加密；不要直接丢弃旧密钥。
+- 仅本机开发可显式使用 `TOOLBOX_STUDIO_DEV_MODE=true`（或 `--studio-dev-mode`）启用不安全回退密钥，禁止用于生产。
 - Studio 管理 API 不再允许匿名访问。首次使用前通过 CLI 交互式初始化唯一的超级管理员（`admin create`，密码至少 12 位且不回显），重置密码使用 `admin reset-password`。
 - 共享部署时配置明确的可信 Origin，不要将通配符 CORS 与 Credentials 同时使用；仅在可信反向代理后启用 `--studio-trust-proxy-headers`。
-- 使用最小权限的数据库账号和端点凭据，谨慎向不可信客户端开放任意 SQL 工具。调试或发布 Agent 生成的 SQL 前请人工审查；参数绑定不等于只读语句。
+- 使用最小权限的数据库账号和端点凭据，谨慎向不可信客户端开放任意 SQL 工具。调试和 Agent `test_tool` 会拒绝多语句及写/DDL SQL，并对 SQLite 启用 `query_only`、PostgreSQL 启用只读事务默认值；业务库仍必须配置只读账号。调试或发布 Agent 生成的 SQL 前请人工审查；参数绑定不等于只读语句，MySQL 等驱动仍需依赖只读账号保障。
 - 将服务保持在回环地址或可信部署边界内，共享使用前检查 TLS、CORS、访问控制和备份。元数据、导出文件、日志和快照均视为敏感数据，不要提交真实数据库、凭据或私有截图。
 
 ## 文档

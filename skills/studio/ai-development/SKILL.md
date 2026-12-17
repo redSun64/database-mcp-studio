@@ -18,7 +18,7 @@ description: Use Database MCP Studio's Management MCP tools to analyze business 
 - `validate_yaml({baseRevision, yaml, mode})`：调用真实后端校验 YAML，只返回 changes，不写入草稿。
 - `update_yaml({baseRevision, yaml, mode})`：保存草稿（默认 merge），返回新的 revision。
 - `prepare_file_upload({name, path, baseRevision})`：为自包含 HTML resource 准备一次性上传地址。
-- `test_tool({name, baseRevision, arguments})`：在已授权的 `testSource` 上执行已保存的 SQL 草稿，会真实查询数据。
+- `test_tool({name, baseRevision, arguments})`：在已授权的 `testSource` 上执行已保存的 SQL 草稿，会真实查询数据。服务端会拒绝多语句和非只读 SQL，并对 SQLite 启用 `query_only`；业务库仍应使用只读账号。
 
 ## 2. 业务代码分析规范（生成 Tool 前必须完成）
 
@@ -110,6 +110,7 @@ tools:
 ## 5. 安全约束
 
 - 不输出、不记录、不写入数据库密码、API Token、连接串、完整业务数据或其他敏感信息。
+- `get_yaml` 返回的凭据为掩码或省略；更新 YAML 时保留 `********` 掩码即可沿用原凭据，服务端不会覆盖真实 Secret。
 - 不编辑 source 连接配置，不修改 `authRequired`，不更改已有工具的数据源绑定。
 - 不删除已有对象，不覆盖其他 Agent 的修改；写操作始终基于最新 revision。
 - 禁止凭空猜测业务规则；确认不了就标记 `待确认` 并向用户提问。

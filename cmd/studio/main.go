@@ -85,7 +85,8 @@ func main() {
 	port := flag.Int("port", 8080, "Listen port")
 	dbDriver := flag.String("db-driver", "sqlite", "Metadata DB driver (sqlite or postgres)")
 	dbDSN := flag.String("db-dsn", "toolbox-studio.db", "Metadata DB DSN or file path")
-	masterKey := flag.String("master-key", "", "Master encryption key")
+	masterKey := flag.String("master-key", "", "Master encryption key (required unless -dev-mode is set)")
+	devMode := flag.Bool("dev-mode", false, "Explicitly allow the insecure local development fallback master key")
 	adminToken := flag.String("admin-token", "", "Optional admin bearer token")
 	flag.Parse()
 
@@ -117,6 +118,7 @@ func main() {
 		DBDriver:   *dbDriver,
 		DBDSN:      *dbDSN,
 		MasterKey:  *masterKey,
+		DevMode:    *devMode,
 		AdminToken: *adminToken,
 	}, logger, inst)
 	if err != nil {

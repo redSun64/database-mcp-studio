@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,6 +21,8 @@ type Options struct {
 	DBDriver          string
 	DBDSN             string
 	MasterKey         string
+	MasterKeyPrevious string
+	DevMode           bool
 	AdminToken        string
 	TrustProxyHeaders bool
 }
@@ -28,7 +31,9 @@ type Options struct {
 func AttachFlags(flags *pflag.FlagSet, opts *Options) {
 	flags.StringVar(&opts.DBDriver, "studio-db-driver", "sqlite", "Studio metadata database driver (sqlite or postgres).")
 	flags.StringVar(&opts.DBDSN, "studio-db-dsn", "toolbox-studio.db", "Studio metadata database DSN or SQLite file path.")
-	flags.StringVar(&opts.MasterKey, "studio-master-key", "", "Master encryption key for stored source secrets (or set TOOLBOX_STUDIO_MASTER_KEY).")
+	flags.StringVar(&opts.MasterKey, "studio-master-key", "", "Master encryption key for stored secrets (or set TOOLBOX_STUDIO_MASTER_KEY). Required unless dev mode is explicitly enabled.")
+	flags.StringVar(&opts.MasterKeyPrevious, "studio-master-key-previous", "", "Optional comma-separated previous master keys for decrypting historical secrets during rotation (or set TOOLBOX_STUDIO_MASTER_KEY_PREVIOUS).")
+	flags.BoolVar(&opts.DevMode, "studio-dev-mode", false, "Explicitly allow the insecure local development fallback master key. Never use in production.")
 	flags.StringVar(&opts.AdminToken, "studio-admin-token", "", "Deprecated: optional legacy admin bearer token for /api/v1 compatibility (or set TOOLBOX_STUDIO_ADMIN_TOKEN). Defaults to disabled.")
 	flags.BoolVar(&opts.TrustProxyHeaders, "studio-trust-proxy-headers", false, "Trust X-Forwarded-Proto from a configured reverse proxy for HTTPS cookie flags and origin checks.")
 }
@@ -46,7 +51,6 @@ func NewCommand(baseOpts *internal.ToolboxOptions) *cobra.Command {
 	AttachFlags(flags, studioOpts)
 	if f := flags.Lookup("port"); f != nil {
 		f.DefValue = "8080"
-		baseOpts.Cfg.Port = 8080
 	}
 	cmd.RunE = func(*cobra.Command, []string) error {
 		return Run(cmd, baseOpts, studioOpts)
@@ -78,6 +82,12 @@ func Run(cmd *cobra.Command, baseOpts *internal.ToolboxOptions, studioOpts *Opti
 		_ = shutdownOTel(context.Background())
 	}()
 
+	var previousKeys []string
+	for _, raw := range strings.Split(studioOpts.MasterKeyPrevious, ",") {
+		if key := strings.TrimSpace(raw); key != "" {
+			previousKeys = append(previousKeys, key)
+		}
+	}
 	cfg := studio.ServerConfig{
 		Version:               baseOpts.Cfg.Version,
 		Address:               baseOpts.Cfg.Address,
@@ -85,6 +95,8 @@ func Run(cmd *cobra.Command, baseOpts *internal.ToolboxOptions, studioOpts *Opti
 		DBDriver:              studioOpts.DBDriver,
 		DBDSN:                 studioOpts.DBDSN,
 		MasterKey:             studioOpts.MasterKey,
+		MasterKeyPrevious:     previousKeys,
+		DevMode:               studioOpts.DevMode,
 		AdminToken:            studioOpts.AdminToken,
 		TrustProxyHeaders:     studioOpts.TrustProxyHeaders,
 		AllowedOrigins:        baseOpts.Cfg.AllowedOrigins,
@@ -93,7 +105,7 @@ func Run(cmd *cobra.Command, baseOpts *internal.ToolboxOptions, studioOpts *Opti
 		DisableExtensionCheck: baseOpts.Cfg.DisableExtensionCheck,
 		DisableExt:            baseOpts.Cfg.DisableExt,
 	}
-	if cfg.Port == 0 {
+	if cfg.Port == 0 || !cmd.Flags().Changed("port") {
 		cfg.Port = 8080
 	}
 

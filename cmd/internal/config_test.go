@@ -2427,7 +2427,7 @@ func TestPrebuiltTools(t *testing.T) {
 			wantGroups: server.GroupConfigs{
 				"data": group.GroupConfig{
 					Name:      "data",
-					ToolNames: []string{"execute_sql", "list_tables", "get_query_plan", "list_active_queries"},
+					ToolNames: []string{"execute_sql", "list_tables", "list_views", "get_query_plan", "list_active_queries"},
 				},
 				"monitor": group.GroupConfig{
 					Name:      "monitor",

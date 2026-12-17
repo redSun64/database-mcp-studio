@@ -251,6 +251,33 @@ func applyDocuments(ctx context.Context, tx *store.Store, cipher *crypto.Cipher,
 			if old != nil && !custom[name] {
 				return fmt.Errorf("prebuilt tool %q is managed by its endpoint", name)
 			}
+			if old != nil {
+				for _, existing := range s.Tools {
+					if existing.Name != name {
+						continue
+					}
+					current, derr := decodeJSONMap(existing.ConfigJSON)
+					if derr != nil {
+						return derr
+					}
+					if cipher != nil {
+						current, derr = cipher.DecryptSensitiveMap(current)
+						if derr != nil {
+							return derr
+						}
+					}
+					restored, rerr := crypto.RestoreMasked(map[string]any(d), current)
+					if rerr != nil {
+						return rerr
+					}
+					d = restored.(map[string]any)
+					break
+				}
+			} else {
+				if _, rerr := crypto.RestoreMasked(map[string]any(d), nil); rerr != nil {
+					return rerr
+				}
+			}
 			if agent {
 				if !equivalent(document{"auth": old["authRequired"]}, document{"auth": d["authRequired"]}) {
 					return errors.New("agents cannot change authentication")
@@ -259,8 +286,14 @@ func applyDocuments(ctx context.Context, tx *store.Store, cipher *crypto.Cipher,
 				if !sources[src].Enabled {
 					return fmt.Errorf("unknown or disabled source %q", src)
 				}
+				if old != nil {
+					oldSrc, _ := old["source"].(string)
+					if oldSrc != src {
+						return errors.New("agents cannot change an existing tool's source binding")
+					}
+				}
 			}
-			err = importToolDoc(ctx, tx, id, name, d)
+			err = importToolDoc(ctx, tx, cipher, id, name, d)
 		case "group":
 			for k := range d {
 				if k != "kind" && k != "name" && k != "tools" && k != "description" {

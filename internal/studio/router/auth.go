@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -71,7 +72,11 @@ func (l *LoginLimiter) RetryAfter(key string, now time.Time) time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	a, ok := l.attempts[key]
-	if !ok || now.After(a.resetAt) {
+	if !ok {
+		return 0
+	}
+	if now.After(a.resetAt) {
+		delete(l.attempts, key)
 		return 0
 	}
 	if a.failures >= 5 {
@@ -92,6 +97,38 @@ func (l *LoginLimiter) RecordFailure(key string, now time.Time) {
 		l.attempts[key] = a
 	}
 	a.failures++
+	l.pruneLocked(now)
+}
+
+// pruneLocked bounds memory used by the in-memory limiter. Expired entries are
+// removed first; if an attacker floods unique keys, the soonest-expiring
+// entries are evicted to keep the map bounded.
+func (l *LoginLimiter) pruneLocked(now time.Time) {
+	const maxEntries = 4096
+	if len(l.attempts) <= maxEntries {
+		return
+	}
+	for key, attempt := range l.attempts {
+		if now.After(attempt.resetAt) {
+			delete(l.attempts, key)
+		}
+	}
+	for len(l.attempts) > maxEntries {
+		var oldestKey string
+		var oldest time.Time
+		first := true
+		for key, attempt := range l.attempts {
+			if first || attempt.resetAt.Before(oldest) {
+				first = false
+				oldest = attempt.resetAt
+				oldestKey = key
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(l.attempts, oldestKey)
+	}
 }
 
 func (l *LoginLimiter) Reset(key string) {
@@ -338,33 +375,58 @@ func (h *APIHandler) workspaceAccessMiddleware(param string) func(http.Handler) 
 }
 
 // workspaceKeyScope maps REST operations allowed for a Coding Agent API key to scopes.
+// This is an explicit allowlist: unknown routes, methods and administrative
+// endpoints are denied by default. GET requests never inherit workspace:read.
 func workspaceKeyScope(r *http.Request) (string, bool) {
-	p := strings.TrimSuffix(r.URL.Path, "/")
+	suffix, ok := workspaceRouteSuffix(r)
+	if !ok {
+		return "", false
+	}
 	preview := strings.EqualFold(r.URL.Query().Get("preview"), "true")
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
-		switch {
-		case strings.Contains(p, "/tokens"), strings.Contains(p, "/agents"):
-			return "", false
-		case strings.HasSuffix(p, "/schema"):
-			return store.ScopeSchemaRead, true
-		case strings.HasSuffix(p, "/draft"), strings.HasSuffix(p, "/export-yaml"):
-			return store.ScopeDraftRead, true
-		default:
+		switch suffix {
+		case "", "/", "/sources", "/tools", "/apps", "/endpoints":
 			return store.ScopeWorkspaceRead, true
+		case "/draft", "/export-yaml":
+			return store.ScopeDraftRead, true
 		}
+		if workspaceSchemaPath.MatchString(suffix) {
+			return store.ScopeSchemaRead, true
+		}
+		return "", false
 	case http.MethodPost:
-		if strings.HasSuffix(p, "/tools/debug") {
+		switch suffix {
+		case "/tools/debug":
 			return store.ScopeToolDebug, true
-		}
-		if strings.HasSuffix(p, "/draft") {
+		case "/draft":
 			if preview {
 				return store.ScopeDraftPreview, true
 			}
 			return store.ScopeDraftWrite, true
 		}
+		return "", false
+	default:
+		return "", false
 	}
-	return "", false
+}
+
+var workspaceSchemaPath = regexp.MustCompile(`^/sources/[^/]+/schema$`)
+
+func workspaceRouteSuffix(r *http.Request) (string, bool) {
+	slugParam, slug := "workspace", chi.URLParam(r, "workspace")
+	if slug == "" {
+		slugParam, slug = "tenant", chi.URLParam(r, "tenant")
+	}
+	if slug == "" {
+		return "", false
+	}
+	marker := "/" + slugParam + "s/" + slug
+	idx := strings.Index(r.URL.Path, marker)
+	if idx < 0 {
+		return "", false
+	}
+	return strings.TrimSuffix(r.URL.Path[idx+len(marker):], "/"), true
 }
 
 func publicUser(u store.User) object {
@@ -392,23 +454,30 @@ func (h *APIHandler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	limiterKey := requestIP(r) + "|" + strings.ToLower(strings.TrimSpace(req.Username))
-	if retry := h.LoginLimiter.RetryAfter(limiterKey, now); retry > 0 {
-		w.Header().Set("Retry-After", strconvSeconds(retry))
-		writeError(w, r, http.StatusTooManyRequests, "too many login attempts; try again later")
-		return
+	usernameKey := strings.ToLower(strings.TrimSpace(req.Username))
+	limiterKeys := []string{"ip|" + requestIP(r), "account|" + usernameKey}
+	for _, key := range limiterKeys {
+		if retry := h.LoginLimiter.RetryAfter(key, now); retry > 0 {
+			w.Header().Set("Retry-After", strconvSeconds(retry))
+			writeError(w, r, http.StatusTooManyRequests, "too many login attempts; try again later")
+			return
+		}
 	}
 	user, err := h.Store.AuthenticateAdmin(r.Context(), req.Username, req.Password)
 	if err != nil {
 		if errors.Is(err, store.ErrInvalidCredentials) {
-			h.LoginLimiter.RecordFailure(limiterKey, now)
+			for _, key := range limiterKeys {
+				h.LoginLimiter.RecordFailure(key, now)
+			}
 			writeError(w, r, http.StatusUnauthorized, "invalid username or password")
 			return
 		}
 		writeError(w, r, http.StatusInternalServerError, err.Error())
 		return
 	}
-	h.LoginLimiter.Reset(limiterKey)
+	for _, key := range limiterKeys {
+		h.LoginLimiter.Reset(key)
+	}
 	// Rotate any pre-existing browser session on successful login.
 	if old := cookieValue(r, sessionCookieName); old != "" {
 		_ = h.Store.RevokeSessionByTokenHash(r.Context(), store.HashToken(old))

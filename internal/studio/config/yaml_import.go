@@ -94,6 +94,10 @@ func mergeDocuments(ctx context.Context, st *store.Store, cipher *crypto.Cipher,
 		}
 		switch kind {
 		case "source":
+			doc, err = restoreImportDocSecrets(ctx, st, cipher, tenantID, "source", name, doc)
+			if err != nil {
+				return summary, err
+			}
 			if err := importSourceDoc(ctx, st, cipher, tenantID, name, doc); err != nil {
 				return summary, err
 			}
@@ -102,7 +106,11 @@ func mergeDocuments(ctx context.Context, st *store.Store, cipher *crypto.Cipher,
 			}
 			summary.Sources++
 		case "tool":
-			if err := importToolDoc(ctx, st, tenantID, name, doc); err != nil {
+			doc, err = restoreImportDocSecrets(ctx, st, cipher, tenantID, "tool", name, doc)
+			if err != nil {
+				return summary, err
+			}
+			if err := importToolDoc(ctx, st, cipher, tenantID, name, doc); err != nil {
 				return summary, err
 			}
 			summary.Tools++
@@ -184,6 +192,48 @@ func ValidateSourceDatabase(driver string, cfg map[string]any) error {
 	return nil
 }
 
+// restoreImportDocSecrets preserves existing credentials when an imported YAML
+// uses API/export masks instead of real secret values.
+func restoreImportDocSecrets(ctx context.Context, st *store.Store, cipher *crypto.Cipher, tenantID, kind, name string, doc map[string]any) (map[string]any, error) {
+	var raw string
+	switch kind {
+	case "source":
+		if row, err := st.GetSource(ctx, tenantID, name); err == nil {
+			raw = row.ConfigJSON
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+	case "tool":
+		if row, err := st.GetTool(ctx, tenantID, name); err == nil {
+			raw = row.ConfigJSON
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+	}
+	var old map[string]any
+	if raw != "" {
+		if err := json.Unmarshal([]byte(raw), &old); err != nil {
+			return nil, fmt.Errorf("parse stored %s %q config: %w", kind, name, err)
+		}
+		if cipher != nil {
+			var err error
+			old, err = cipher.DecryptSensitiveMap(old)
+			if err != nil {
+				return nil, fmt.Errorf("decrypt stored %s %q secrets: %w", kind, name, err)
+			}
+		}
+	}
+	restored, err := crypto.RestoreMasked(map[string]any(doc), old)
+	if err != nil {
+		return nil, fmt.Errorf("restore masked secrets for %s %q: %w", kind, name, err)
+	}
+	out, ok := restored.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("invalid %s %q document", kind, name)
+	}
+	return out, nil
+}
+
 func importSourceDoc(ctx context.Context, st *store.Store, cipher *crypto.Cipher, tenantID, name string, doc map[string]any) error {
 	srcType, _ := doc["type"].(string)
 	if err := ValidateSourceDatabase(srcType, doc); err != nil {
@@ -213,7 +263,7 @@ func importSourceDoc(ctx context.Context, st *store.Store, cipher *crypto.Cipher
 	return err
 }
 
-func importToolDoc(ctx context.Context, st *store.Store, tenantID, name string, doc map[string]any) error {
+func importToolDoc(ctx context.Context, st *store.Store, cipher *crypto.Cipher, tenantID, name string, doc map[string]any) error {
 	valMap := cloneWithoutKind(doc)
 	valMap["name"] = name
 	if _, err := server.UnmarshalYAMLToolConfig(ctx, name, valMap); err != nil {
@@ -239,6 +289,13 @@ func importToolDoc(ctx context.Context, st *store.Store, tenantID, name string, 
 	cfgMap := cloneWithoutKeys(doc, "kind", "name", "type", "source", "description", "authRequired", "ui")
 	if ui, ok := doc["ui"].(map[string]any); ok && ui["visibility"] != nil {
 		cfgMap["ui"] = document{"visibility": ui["visibility"]}
+	}
+	if cipher != nil {
+		var err error
+		cfgMap, err = cipher.EncryptSensitiveMap(cfgMap)
+		if err != nil {
+			return fmt.Errorf("encrypt tool %q secrets: %w", name, err)
+		}
 	}
 	rawJSON, _ := json.Marshal(cfgMap)
 	_, err := st.UpsertTool(ctx, tenantID, store.Tool{

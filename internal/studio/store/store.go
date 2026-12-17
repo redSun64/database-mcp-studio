@@ -206,6 +206,16 @@ func (s *Store) UpsertTool(ctx context.Context, tenantID string, tool Tool) (Too
 	return existing, nil
 }
 
+// GetTool retrieves a tool by tenant and name.
+func (s *Store) GetTool(ctx context.Context, tenantID, name string) (Tool, error) {
+	var tool Tool
+	err := s.db.WithContext(ctx).Where("tenant_id = ? AND name = ?", tenantID, name).First(&tool).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return Tool{}, ErrNotFound
+	}
+	return tool, err
+}
+
 // ListTools returns all tools belonging to a tenant.
 func (s *Store) ListTools(ctx context.Context, tenantID string) ([]Tool, error) {
 	var out []Tool

@@ -147,3 +147,57 @@ func TestManagerHotSwapDrainsAndClosesOldSources(t *testing.T) {
 		t.Fatalf("Shutdown: %v", err)
 	}
 }
+
+func TestBuildActivateDoesNotSwapUntilCommit(t *testing.T) {
+	ctx := context.Background()
+	logger, _ := log.NewStdLogger(nil, nil, "error")
+	inst, err := telemetry.CreateTelemetryInstrumentation("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cipher, _ := crypto.NewCipher("test-master-key")
+	mgr := NewManager(cipher, logger, inst)
+	mgr.drainTimeout = 2 * time.Second
+	db1 := createSQLiteBusinessDB(t, "v1.db")
+	db2 := createSQLiteBusinessDB(t, "v2.db")
+	makeSnap := func(db string) store.TenantSnapshot {
+		return store.TenantSnapshot{
+			Tenant:    store.Tenant{ID: "t1", Slug: "acme", Name: "Acme", Status: store.TenantStatusActive},
+			Sources:   []store.Source{{Name: "main_db", Type: "sqlite", ConfigJSON: `{"database":"` + filepath.ToSlash(db) + `"}`, Enabled: true}},
+			Tools:     []store.Tool{{Name: "get_items", Type: "sqlite-sql", SourceName: "main_db", Description: "List", ConfigJSON: `{"statement":"SELECT id FROM items"}`, Enabled: true}},
+			Endpoints: []store.Endpoint{{ID: "e1", Slug: "default", Name: "Default", ToolNamesJSON: `["get_items"]`, AuthMode: store.EndpointAuthNone, Enabled: true}},
+		}
+	}
+	if _, err := mgr.Publish(ctx, makeSnap(db1), 1); err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := mgr.Build(ctx, makeSnap(db2))
+	if err != nil {
+		t.Fatalf("Build candidate: %v", err)
+	}
+	current, ok := mgr.Acquire("t1")
+	if !ok || current.Version != 1 {
+		t.Fatalf("candidate changed active runtime before Activate: ok=%v", ok)
+	}
+	current.Release()
+	mgr.Activate(candidate, 2)
+	current, ok = mgr.Acquire("t1")
+	if !ok || current.Version != 2 || current != candidate {
+		t.Fatalf("Activate did not swap candidate: ok=%v rt=%v", ok, current)
+	}
+	current.Release()
+
+	bad, err := mgr.Build(ctx, makeSnap(db1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.Discard(bad)
+	current, ok = mgr.Acquire("t1")
+	if !ok || current.Version != 2 {
+		t.Fatal("Discard changed active runtime")
+	}
+	current.Release()
+	if err := mgr.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+}

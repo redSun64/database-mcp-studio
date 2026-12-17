@@ -146,10 +146,21 @@ func NewManager(cipher *crypto.Cipher, logger log.Logger, instrumentation *telem
 	}
 }
 
-// Publish builds and validates a new TenantRuntime from snap, atomically swaps it in,
-// and asynchronously drains and closes the previous snapshot. If validation or source
-// initialization fails, the previously active runtime remains untouched.
+// Publish builds, validates and activates a new TenantRuntime from snap. If
+// validation or source initialization fails the previously active runtime is
+// left untouched.
 func (m *TenantRuntimeManager) Publish(ctx context.Context, snap store.TenantSnapshot, version int) (*TenantRuntime, error) {
+	next, err := m.Build(ctx, snap)
+	if err != nil {
+		return nil, err
+	}
+	m.Activate(next, version)
+	return next, nil
+}
+
+// Build creates and validates a candidate runtime without changing the active
+// runtime. Callers must either Activate it or call Discard on failure paths.
+func (m *TenantRuntimeManager) Build(ctx context.Context, snap store.TenantSnapshot) (*TenantRuntime, error) {
 	if snap.Tenant.ID == "" {
 		return nil, fmt.Errorf("workspace ID is required")
 	}
@@ -201,22 +212,37 @@ func (m *TenantRuntimeManager) Publish(ctx context.Context, snap store.TenantSna
 		groupsMap,
 	)
 
-	next := newTenantRuntime(snap.Tenant.ID, snap.Tenant.Slug, version, pm, sourcesMap, endpoints)
+	return newTenantRuntime(snap.Tenant.ID, snap.Tenant.Slug, 0, pm, sourcesMap, endpoints), nil
+}
 
+// Activate atomically swaps a prepared candidate into service and retires the
+// previous runtime asynchronously. It never fails after Build succeeded.
+func (m *TenantRuntimeManager) Activate(next *TenantRuntime, version int) *TenantRuntime {
+	if next == nil {
+		return nil
+	}
+	next.Version = version
 	m.mu.Lock()
-	prev := m.runtimes[snap.Tenant.ID]
-	m.runtimes[snap.Tenant.ID] = next
+	prev := m.runtimes[next.TenantID]
+	m.runtimes[next.TenantID] = next
 	m.mu.Unlock()
 
-	if prev != nil {
+	if prev != nil && prev != next {
 		go func(old *TenantRuntime) {
 			if err := old.RetireAndClose(m.drainTimeout); err != nil && m.logger != nil {
 				m.logger.WarnContext(context.Background(), fmt.Sprintf("error closing retired runtime for tenant %q v%d: %v", old.TenantSlug, old.Version, err))
 			}
 		}(prev)
 	}
+	return next
+}
 
-	return next, nil
+// Discard closes a candidate runtime that was built but never activated.
+func (m *TenantRuntimeManager) Discard(rt *TenantRuntime) {
+	if rt == nil {
+		return
+	}
+	_ = rt.RetireAndClose(0)
 }
 
 // Acquire returns a reference-counted handle to the active runtime for workspaceID.

@@ -184,10 +184,10 @@ Business endpoints serve published tools. Coding agents use the **AI 开发指�
 
 ## Deployment precautions
 
-- Set a persistent, private `TOOLBOX_STUDIO_MASTER_KEY` **before** saving credentials. Back it up separately. Changing it without migrating stored secrets can make existing connections unreadable.
+- Set a persistent, private `TOOLBOX_STUDIO_MASTER_KEY` **before** saving credentials. Startup refuses to run without it unless `TOOLBOX_STUDIO_DEV_MODE=true` (or `--studio-dev-mode`) is explicitly enabled for local development. Back it up separately. To rotate keys, keep old keys in `TOOLBOX_STUDIO_MASTER_KEY_PREVIOUS` (comma-separated) while switching to a new primary key; old ciphertext remains decryptable and is re-encrypted with the new key on the next save.
 - Bootstrap the single super administrator with the interactive CLI (`admin create`; password at least 12 characters, hidden input) and reset it with `admin reset-password`. There is no anonymous management mode.
 - Configure explicit trusted origins for shared deployments. Do not combine wildcard CORS with credentials. Enable `--studio-trust-proxy-headers` only behind a trusted reverse proxy that sets `X-Forwarded-Proto`.
-- Use least-privilege database accounts and endpoint tokens. Avoid arbitrary execution tools for untrusted clients. Review agent-created SQL before debugging or publishing. Parameter binding does not make a statement read-only.
+- Use least-privilege database accounts and endpoint tokens. Avoid arbitrary execution tools for untrusted clients. Debug and Agent `test_tool` reject multi-statement and write/DDL SQL, enable SQLite `query_only` and PostgreSQL read-only transaction defaults; production database accounts must still be read-only. Review agent-created SQL before debugging or publishing. Parameter binding does not make a statement read-only, and MySQL still relies on a read-only account.
 - Keep the server on loopback or behind a trusted deployment boundary. Review TLS, CORS, access control and backups before shared use. Treat metadata, exports, logs and snapshots as sensitive. Do not commit live databases, credentials, or private screenshots.
 
 ## Documentation

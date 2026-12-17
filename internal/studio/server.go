@@ -37,7 +37,9 @@ type ServerConfig struct {
 	DBDriver              string
 	DBDSN                 string
 	MasterKey             string
-	AdminToken            string // Deprecated: optional explicit legacy admin bearer token.
+	MasterKeyPrevious     []string // Previous master keys used only to decrypt historical ciphertext during rotation.
+	DevMode               bool     // Explicit opt-in to the local development fallback master key.
+	AdminToken            string   // Deprecated: optional explicit legacy admin bearer token.
 	AllowedOrigins        []string
 	TrustProxyHeaders     bool
 	SessionTTL            time.Duration
@@ -59,6 +61,7 @@ type StudioServer struct {
 	listener   net.Listener
 	logger     log.Logger
 	cancelSSE  context.CancelFunc
+	mcpHandler *router.MCPHandler
 }
 
 // NewServer initializes StudioServer, runs database migrations, and hydrates published tenants.
@@ -72,10 +75,31 @@ func NewServer(ctx context.Context, cfg ServerConfig, logger log.Logger, inst *t
 	if cfg.MasterKey == "" {
 		cfg.MasterKey = os.Getenv("TOOLBOX_STUDIO_MASTER_KEY")
 	}
-	if cfg.MasterKey == "" {
+	if !cfg.DevMode {
+		switch strings.ToLower(strings.TrimSpace(os.Getenv("TOOLBOX_STUDIO_DEV_MODE"))) {
+		case "1", "true", "yes":
+			cfg.DevMode = true
+		}
+	}
+	if strings.TrimSpace(cfg.MasterKey) == "" {
+		if !cfg.DevMode {
+			return nil, errors.New("TOOLBOX_STUDIO_MASTER_KEY must be configured; set TOOLBOX_STUDIO_DEV_MODE=true only for explicit local development")
+		}
 		cfg.MasterKey = "dev-insecure-master-key-change-me"
 		if logger != nil {
-			logger.WarnContext(ctx, "TOOLBOX_STUDIO_MASTER_KEY not set; using development fallback key")
+			logger.WarnContext(ctx, "TOOLBOX_STUDIO_MASTER_KEY not set; explicit development mode is using an insecure fallback key")
+		}
+	}
+	if cfg.MasterKey == "dev-insecure-master-key-change-me" && !cfg.DevMode {
+		return nil, errors.New("the built-in insecure development master key is forbidden unless TOOLBOX_STUDIO_DEV_MODE=true is explicitly enabled")
+	}
+	if len(cfg.MasterKeyPrevious) == 0 {
+		if raw := strings.TrimSpace(os.Getenv("TOOLBOX_STUDIO_MASTER_KEY_PREVIOUS")); raw != "" {
+			for _, item := range strings.Split(raw, ",") {
+				if key := strings.TrimSpace(item); key != "" {
+					cfg.MasterKeyPrevious = append(cfg.MasterKeyPrevious, key)
+				}
+			}
 		}
 	}
 	if cfg.AdminToken == "" {
@@ -87,9 +111,9 @@ func NewServer(ctx context.Context, cfg ServerConfig, logger log.Logger, inst *t
 	managementToken := os.Getenv("TOOLBOX_STUDIO_MANAGEMENT_TOKEN")
 	managementTenant := os.Getenv("TOOLBOX_STUDIO_MANAGEMENT_TENANT")
 	if managementToken != "" || managementTenant != "" {
-		if cfg.AdminToken == "" || len(strings.TrimSpace(managementToken)) < 32 || managementToken == cfg.AdminToken ||
+		if len(strings.TrimSpace(managementToken)) < 32 || (cfg.AdminToken != "" && managementToken == cfg.AdminToken) ||
 			store.ValidateSlug(managementTenant) != nil || !net.ParseIP(cfg.Address).IsLoopback() {
-			return nil, errors.New("management MCP requires loopback IP, admin authentication, valid tenant and a separate management token of at least 32 characters")
+			return nil, errors.New("management MCP requires loopback IP, a valid tenant and a separate management token of at least 32 characters")
 		}
 	}
 	if cfg.SessionTTL <= 0 {
@@ -113,7 +137,7 @@ func NewServer(ctx context.Context, cfg ServerConfig, logger log.Logger, inst *t
 		}
 	}
 
-	cipher, err := crypto.NewCipher(cfg.MasterKey)
+	cipher, err := crypto.NewCipherWithPrevious(cfg.MasterKey, cfg.MasterKeyPrevious)
 	if err != nil {
 		return nil, fmt.Errorf("init cipher: %w", err)
 	}
@@ -177,6 +201,7 @@ func NewServer(ctx context.Context, cfg ServerConfig, logger log.Logger, inst *t
 		logger,
 		inst,
 	)
+	mcpHandler.TrustProxyHeaders = cfg.TrustProxyHeaders
 	// A disabled server may listen on all interfaces. Show a loopback example
 	// rather than constructing an agent URL from the browser's Host header.
 	agentHost := cfg.Address
@@ -184,20 +209,24 @@ func NewServer(ctx context.Context, cfg ServerConfig, logger log.Logger, inst *t
 		agentHost = "127.0.0.1"
 	}
 	apiHandler := &router.APIHandler{
-		AgentEnabled:      cfg.AdminToken != "" || net.ParseIP(cfg.Address).IsLoopback(),
-		ManagementTenant:  managementTenant,
-		ManagementURL:     "http://" + net.JoinHostPort(agentHost, strconv.Itoa(cfg.Port)) + router.ManagementPath,
-		AdminToken:        cfg.AdminToken,
-		TrustedOrigins:    cfg.AllowedOrigins,
-		TrustProxyHeaders: cfg.TrustProxyHeaders,
-		SessionTTL:        cfg.SessionTTL,
-		SessionIdle:       cfg.SessionIdle,
-		LoginLimiter:      router.NewLoginLimiter(),
-		Store:             st,
-		Cipher:            cipher,
-		RuntimeMgr:        rtMgr,
-		Logger:            logger,
-		Instrumentation:   inst,
+		// Agent key issuance is protected by requireAdmin (browser session or
+		// deprecated admin token). Remote deployments using browser sessions
+		// must still be able to create workspace Agent Keys.
+		AgentEnabled:        true,
+		ManagementTenant:    managementTenant,
+		ManagementURL:       "http://" + net.JoinHostPort(agentHost, strconv.Itoa(cfg.Port)) + router.ManagementPath,
+		AdminToken:          cfg.AdminToken,
+		TrustedOrigins:      cfg.AllowedOrigins,
+		TrustProxyHeaders:   cfg.TrustProxyHeaders,
+		SessionTTL:          cfg.SessionTTL,
+		SessionIdle:         cfg.SessionIdle,
+		LoginLimiter:        router.NewLoginLimiter(),
+		Store:               st,
+		Cipher:              cipher,
+		RuntimeMgr:          rtMgr,
+		Logger:              logger,
+		Instrumentation:     inst,
+		OnWorkspaceDisabled: mcpHandler.CloseTenantSessions,
 	}
 
 	if managementToken != "" {
@@ -230,9 +259,19 @@ func NewServer(ctx context.Context, cfg ServerConfig, logger log.Logger, inst *t
 		cipher:     cipher,
 		runtimeMgr: rtMgr,
 		root:       r,
-		httpSrv:    &http.Server{Addr: addr, Handler: r},
+		httpSrv: &http.Server{
+			Addr:              addr,
+			Handler:           r,
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       60 * time.Second,
+			IdleTimeout:       120 * time.Second,
+			MaxHeaderBytes:    1 << 20,
+			// WriteTimeout is intentionally unset: SSE and streamable MCP
+			// responses can remain open for long-lived sessions.
+		},
 		logger:     logger,
 		cancelSSE:  cancelSSE,
+		mcpHandler: mcpHandler,
 	}, nil
 }
 
@@ -282,6 +321,9 @@ func (s *StudioServer) Serve() error {
 func (s *StudioServer) Shutdown(ctx context.Context) error {
 	if s.cancelSSE != nil {
 		s.cancelSSE()
+	}
+	if s.mcpHandler != nil {
+		s.mcpHandler.CloseAllSessions()
 	}
 	var errs []error
 	if s.httpSrv != nil {

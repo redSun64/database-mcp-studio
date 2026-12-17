@@ -35,25 +35,31 @@ cd web && pnpm install && pnpm build && cd ..
 go run . admin create --studio-db-dsn toolbox-studio.db
 
 # Start Studio mode (default port 8080, SQLite metadata at toolbox-studio.db)
-CGO_ENABLED=0 go run ./cmd/studio --port 8080
+# Set a real master key in production (required):
+TOOLBOX_STUDIO_MASTER_KEY='replace-with-a-long-random-secret' CGO_ENABLED=0 go run ./cmd/studio --port 8080
+# Explicit local development fallback only:
+CGO_ENABLED=0 go run ./cmd/studio --port 8080 --dev-mode
 
 # Or via serve --studio
-go run . serve --studio --port 8080
+TOOLBOX_STUDIO_MASTER_KEY='replace-with-a-long-random-secret' go run . serve --studio --port 8080
 ```
 
 Reset the administrator password with `go run . admin reset-password --studio-db-dsn toolbox-studio.db` (revokes all sessions).
 
 Environment variables / flags:
 
-- `TOOLBOX_STUDIO_MASTER_KEY`: Master key for encrypting source secrets at rest
-- `TOOLBOX_STUDIO_TRUST_PROXY_HEADERS=true` or `--studio-trust-proxy-headers`: Trust `X-Forwarded-Proto` from a configured reverse proxy
+- `TOOLBOX_STUDIO_MASTER_KEY`: Master key for encrypting source/tool secrets at rest. Required unless `TOOLBOX_STUDIO_DEV_MODE=true` / `--studio-dev-mode` is explicitly enabled for local development.
+- `TOOLBOX_STUDIO_MASTER_KEY_PREVIOUS`: Optional comma-separated previous master keys used to decrypt historical ciphertext during rotation.
+- `TOOLBOX_STUDIO_TRUST_PROXY_HEADERS=true` or `--studio-trust-proxy-headers`: Trust `X-Forwarded-Proto` / `X-Forwarded-Host` from a configured reverse proxy
 - `--studio-admin-token` / `TOOLBOX_STUDIO_ADMIN_TOKEN`: **Deprecated** optional explicit legacy admin bearer token; disabled by default and anonymous mode is not allowed
 
 Authentication and workspace APIs:
 
 - Browser sessions use `POST /api/v1/auth/login` with an HttpOnly, SameSite=Lax session cookie and CSRF token (`X-CSRF-Token` + trusted `Origin` on writes)
 - Workspace management: `GET/POST /api/v1/workspaces`, `GET/PATCH /api/v1/workspaces/{workspace}`, `POST .../disable`, `POST .../enable`
-- Workspace REST API keys for Coding Agents: `GET/POST/DELETE /api/v1/workspaces/{workspace}/api-keys` (scopes: `workspace:read`, `schema:read`, `draft:read`, `draft:preview`, `draft:write`, `tool:debug`)
+- Workspace REST API keys for Coding Agents: `GET/POST/DELETE /api/v1/workspaces/{workspace}/api-keys` (scopes: `workspace:read`, `schema:read`, `draft:read`, `draft:preview`, `draft:write`, `tool:debug`). Omitting scopes creates a minimal `workspace:read` key; GET route access is an explicit allowlist and admin-only routes are denied.
+- Workspace Agent Keys (Management MCP): `GET/POST/DELETE /api/v1/workspaces/{workspace}/agents` (`agk_` tokens, distinct from `wak_` workspace API keys and `tbs_` endpoint tokens).
+- Management debug/test (`POST .../tools/debug`, Agent `test_tool`) enforces read-only SQL validation, SQLite `query_only`, PostgreSQL read-only session defaults, 15s timeouts, row truncation and response-size limits.
 - `/api/v1/tenants/{tenant}` remains as a deprecated compatibility alias for workspace resource routes; business MCP endpoints remain at `/mcp/{workspace}/{endpoint}` with their existing `token`/`none` auth
 
 ## Importing Toolbox YAML

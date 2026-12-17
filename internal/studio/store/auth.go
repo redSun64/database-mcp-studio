@@ -332,19 +332,50 @@ type WorkspaceSummary struct {
 	Counts WorkspaceCounts `json:"counts"`
 }
 
-// ListWorkspaceSummaries returns all workspaces with counts.
+// ListWorkspaceSummaries returns all workspaces with counts using bounded
+// grouped queries instead of per-workspace count queries (avoids N+1).
 func (s *Store) ListWorkspaceSummaries(ctx context.Context) ([]WorkspaceSummary, error) {
 	tenants, err := s.ListTenants(ctx)
 	if err != nil {
 		return nil, err
 	}
+	counts := make(map[string]*WorkspaceCounts, len(tenants))
+	for _, t := range tenants {
+		counts[t.ID] = &WorkspaceCounts{}
+	}
+	groupedCount := func(table string, assign func(*WorkspaceCounts, int64)) error {
+		type row struct {
+			TenantID string
+			Total    int64
+		}
+		var rows []row
+		if err := s.db.WithContext(ctx).Table(table).
+			Select("tenant_id, COUNT(*) AS total").
+			Group("tenant_id").Scan(&rows).Error; err != nil {
+			return err
+		}
+		for _, r := range rows {
+			if c, ok := counts[r.TenantID]; ok {
+				assign(c, r.Total)
+			}
+		}
+		return nil
+	}
+	if err := groupedCount("sources", func(c *WorkspaceCounts, n int64) { c.Sources = n }); err != nil {
+		return nil, err
+	}
+	if err := groupedCount("tools", func(c *WorkspaceCounts, n int64) { c.Tools = n }); err != nil {
+		return nil, err
+	}
+	if err := groupedCount("apps", func(c *WorkspaceCounts, n int64) { c.Apps = n }); err != nil {
+		return nil, err
+	}
+	if err := groupedCount("endpoints", func(c *WorkspaceCounts, n int64) { c.Endpoints = n }); err != nil {
+		return nil, err
+	}
 	out := make([]WorkspaceSummary, 0, len(tenants))
 	for _, t := range tenants {
-		counts, err := s.WorkspaceCounts(ctx, t.ID)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, WorkspaceSummary{Tenant: t, Counts: counts})
+		out = append(out, WorkspaceSummary{Tenant: t, Counts: *counts[t.ID]})
 	}
 	return out, nil
 }
