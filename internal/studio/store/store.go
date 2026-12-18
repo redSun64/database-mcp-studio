@@ -83,6 +83,14 @@ func (s *Store) GetTenantBySlug(ctx context.Context, slug string) (Tenant, error
 func (s *Store) UpsertSource(ctx context.Context, tenantID string, src Source) (Source, error) {
 	src.Name = strings.TrimSpace(src.Name)
 	src.Type = strings.TrimSpace(src.Type)
+	src.ProductID = strings.TrimSpace(src.ProductID)
+	if src.ProductID == "" {
+		src.ProductID = src.Type
+	}
+	src.PolicyJSON = strings.TrimSpace(src.PolicyJSON)
+	if src.PolicyJSON == "" {
+		src.PolicyJSON = "{}"
+	}
 	if src.Name == "" || src.Type == "" {
 		return Source{}, fmt.Errorf("%w: source name and type are required", ErrInvalid)
 	}
@@ -106,7 +114,9 @@ func (s *Store) UpsertSource(ctx context.Context, tenantID string, src Source) (
 		return Source{}, err
 	}
 	existing.Type = src.Type
+	existing.ProductID = src.ProductID
 	existing.ConfigJSON = src.ConfigJSON
+	existing.PolicyJSON = src.PolicyJSON
 	existing.Enabled = src.Enabled
 	existing.UpdatedAt = now
 	if err := s.db.WithContext(ctx).Save(&existing).Error; err != nil {

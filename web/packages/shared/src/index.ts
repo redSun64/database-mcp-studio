@@ -14,12 +14,29 @@ export interface Tenant {
   endpointCount?: number;
 }
 
+export interface SourcePolicy {
+  readOnly: boolean;
+  allowedOperations?: string[];
+  deniedOperations?: string[];
+}
+
+export type CatalogCapability = "probe" | "schema" | "query" | "execute" | "operate";
+
 export interface SourceItem {
   needsConfiguration?: boolean;
   id: string;
   tenantId: string;
   name: string;
   type: string;
+  productId?: string;
+  policy?: SourcePolicy;
+  capabilities?: CatalogCapability[];
+  effectiveOperations?: CatalogCapability[];
+  installed?: boolean;
+  available?: boolean;
+  unavailableReason?: string;
+  migrationRequired?: boolean;
+  migrationReason?: string;
   config: Record<string, unknown>;
   enabled: boolean;
   createdAt?: string;
@@ -124,8 +141,29 @@ export interface AuditLogItem {
   createdAt: string;
 }
 
+export interface IndexSchema {
+  name: string;
+  unique: boolean;
+  primary?: boolean;
+  columns: string[];
+}
+
+export interface ObjectSchema {
+  name: string;
+  namespace?: string;
+  type: string;
+  columns?: {
+    name: string;
+    type: string;
+    nullable: boolean;
+    primary: boolean;
+  }[];
+  indexes?: IndexSchema[];
+}
+
 export interface TableSchema {
   name: string;
+  namespace?: string;
   type: string;
   columns: {
     name: string;
@@ -133,6 +171,66 @@ export interface TableSchema {
     nullable: boolean;
     primary: boolean;
   }[];
+  indexes?: IndexSchema[];
+}
+
+export interface SchemaResponse {
+  source: string;
+  supported: boolean;
+  reason?: string;
+  productId?: string;
+  protocol?: string;
+  model?: string;
+  tables: TableSchema[];
+  objects?: ObjectSchema[];
+  policy?: SourcePolicy;
+  capabilities?: CatalogCapability[];
+  effectiveOperations?: CatalogCapability[];
+}
+
+export interface CatalogProduct {
+  id: string;
+  type: string;
+  sourceType?: string;
+  label: string;
+  aliases?: string[];
+  description: string;
+  category: string;
+  categoryLabel: string;
+  categories: string[];
+  protocol: string;
+  dialect: string;
+  driver: string;
+  model: string;
+  defaultPort?: string;
+  fields: FieldSchema[];
+  capabilities: CatalogCapability[];
+  toolTypes?: string[];
+  prebuiltToolKeys?: string[];
+  readOnlyVerification: boolean;
+  optionalComponent?: string;
+  installed: boolean;
+  available: boolean;
+  unavailableReason?: string;
+  selectable: boolean;
+  legacy?: boolean;
+}
+
+export interface CatalogCategory {
+  id: string;
+  label: string;
+  count: number;
+}
+
+export interface CatalogResponse {
+  products: CatalogProduct[];
+  categories: CatalogCategory[];
+  operations: CatalogCapability[];
+  distribution?: {
+    bundled: string[];
+    installed: string[];
+    uninstalled: string[];
+  };
 }
 
 export interface FieldSchema {

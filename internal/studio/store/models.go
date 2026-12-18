@@ -80,7 +80,9 @@ type Source struct {
 	TenantID   string    `gorm:"type:text;not null;uniqueIndex:idx_source_tenant_name" json:"tenantId"`
 	Name       string    `gorm:"type:text;not null;uniqueIndex:idx_source_tenant_name" json:"name"`
 	Type       string    `gorm:"type:text;not null" json:"type"`
+	ProductID  string    `gorm:"column:product_id;type:text;not null;default:''" json:"productId"`
 	ConfigJSON string    `gorm:"type:text;not null" json:"configJson"`
+	PolicyJSON string    `gorm:"column:policy_json;type:text;not null;default:'{}'" json:"policyJson"`
 	Enabled    bool      `gorm:"not null;default:true" json:"enabled"`
 	CreatedAt  time.Time `json:"createdAt"`
 	UpdatedAt  time.Time `json:"updatedAt"`

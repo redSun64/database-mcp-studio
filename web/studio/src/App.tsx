@@ -856,6 +856,7 @@ function StudioShell() {
                   <ConnectionsPage
                     tenant={tenantSlug}
                     item={space.config.connections.find((s) => s.id === resourceId)}
+                    onClose={() => void setTab("connections")}
                     onCreateTool={async (sourceName) => {
                       if (dirty.current && !(await confirmDiscard())) return;
                       dirty.current = false;

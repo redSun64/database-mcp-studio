@@ -43,6 +43,12 @@ func Register(sourceType string, factory SourceConfigFactory) bool {
 	return true
 }
 
+// IsRegistered reports whether a source type factory is linked into this build.
+func IsRegistered(sourceType string) bool {
+	_, ok := sourceRegistry[sourceType]
+	return ok
+}
+
 // DecodeConfig decodes a source configuration using the registered factory for the given type.
 func DecodeConfig(ctx context.Context, sourceType string, name string, decoder *yaml.Decoder) (SourceConfig, error) {
 	factory, found := sourceRegistry[sourceType]

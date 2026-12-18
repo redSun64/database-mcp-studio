@@ -229,6 +229,11 @@ func applyDocuments(ctx context.Context, tx *store.Store, cipher *crypto.Cipher,
 			if agent {
 				return errors.New("agents cannot edit connections")
 			}
+			productID, policyJSON, hasStudio, metaErr := extractStudioMeta(d)
+			if metaErr != nil {
+				return metaErr
+			}
+			delete(d, "studio")
 			if src, ok := sources[name]; ok {
 				current, err := decodeJSONMap(src.ConfigJSON)
 				if err != nil {
@@ -246,7 +251,7 @@ func applyDocuments(ctx context.Context, tx *store.Store, cipher *crypto.Cipher,
 			} else if _, err = restoreMasked(d, nil); err != nil {
 				return err
 			}
-			err = importSourceDoc(ctx, tx, cipher, id, name, d)
+			err = importSourceDoc(ctx, tx, cipher, id, name, d, productID, policyJSON, hasStudio)
 		case "tool":
 			if old != nil && !custom[name] {
 				return fmt.Errorf("prebuilt tool %q is managed by its endpoint", name)

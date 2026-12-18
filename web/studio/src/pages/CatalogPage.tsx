@@ -143,13 +143,14 @@ export function CatalogPage({
                   <div className="space-y-3.5">
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex min-w-0 items-center gap-3">
-                        <SourceIcon type={src.type} />
+                        <SourceIcon type={src.productId ?? src.type} />
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
                             <button type="button" onClick={() => go("connections", src.id)} className="truncate text-sm font-semibold hover:text-primary">
                               {src.name}
                             </button>
-                            <Badge variant="secondary" className="text-3xs">{src.type}</Badge>
+                            <Badge variant="secondary" className="text-3xs">{src.productId ?? src.type}</Badge>
+                            {src.capabilities?.slice(0, 3).map((cap) => <Badge key={cap} variant="outline" className="text-3xs font-normal">{cap}</Badge>)}
                             {status && <Badge variant="outline" className="text-3xs text-amber-600 dark:text-amber-400">{msg(status)}</Badge>}
                           </div>
                           <div className="mt-0.5 text-xs text-muted-foreground">

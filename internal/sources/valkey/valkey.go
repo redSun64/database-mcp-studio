@@ -130,6 +130,14 @@ func (s *Source) ValkeyClient() valkey.Client {
 	return s.Client
 }
 
+// Close releases the Valkey client connection pool.
+func (s *Source) Close() error {
+	if s.Client != nil {
+		s.Client.Close()
+	}
+	return nil
+}
+
 func (s *Source) RunCommand(ctx context.Context, cmds [][]string) (any, error) {
 	// Build commands
 	builtCmds := make(valkey.Commands, len(cmds))

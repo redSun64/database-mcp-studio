@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/goccy/go-yaml"
 	"github.com/googleapis/mcp-toolbox/internal/sources"
@@ -99,6 +100,16 @@ func (s *Source) ToConfig() sources.SourceConfig {
 
 func (s *Source) MongoClient() *mongo.Client {
 	return s.Client
+}
+
+// Close disconnects the MongoDB client and releases its monitoring goroutines.
+func (s *Source) Close() error {
+	if s.Client == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return s.Client.Disconnect(ctx)
 }
 
 func parseData(ctx context.Context, cur *mongo.Cursor) ([]any, error) {

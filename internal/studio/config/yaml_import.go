@@ -12,6 +12,7 @@ import (
 
 	yaml "github.com/goccy/go-yaml"
 	"github.com/googleapis/mcp-toolbox/internal/server"
+	"github.com/googleapis/mcp-toolbox/internal/studio/catalog"
 	"github.com/googleapis/mcp-toolbox/internal/studio/crypto"
 	"github.com/googleapis/mcp-toolbox/internal/studio/store"
 )
@@ -94,11 +95,16 @@ func mergeDocuments(ctx context.Context, st *store.Store, cipher *crypto.Cipher,
 		}
 		switch kind {
 		case "source":
+			productID, policyJSON, hasStudio, err := extractStudioMeta(doc)
+			if err != nil {
+				return summary, err
+			}
+			delete(doc, "studio")
 			doc, err = restoreImportDocSecrets(ctx, st, cipher, tenantID, "source", name, doc)
 			if err != nil {
 				return summary, err
 			}
-			if err := importSourceDoc(ctx, st, cipher, tenantID, name, doc); err != nil {
+			if err := importSourceDoc(ctx, st, cipher, tenantID, name, doc, productID, policyJSON, hasStudio); err != nil {
 				return summary, err
 			}
 			if HasSourcePlaceholder(doc) {
@@ -106,6 +112,7 @@ func mergeDocuments(ctx context.Context, st *store.Store, cipher *crypto.Cipher,
 			}
 			summary.Sources++
 		case "tool":
+			delete(doc, "studio")
 			doc, err = restoreImportDocSecrets(ctx, st, cipher, tenantID, "tool", name, doc)
 			if err != nil {
 				return summary, err
@@ -186,8 +193,31 @@ func mergeDocuments(ctx context.Context, st *store.Store, cipher *crypto.Cipher,
 // Existing Toolbox configurations may intentionally use qualified table names.
 func ValidateSourceDatabase(driver string, cfg map[string]any) error {
 	db, _ := cfg["database"].(string)
-	if driver == "mysql" && strings.TrimSpace(db) == "" {
-		return fmt.Errorf("MySQL 数据源必须填写数据库名称")
+	if legacy := LegacyJDBCFields(cfg); len(legacy) > 0 && (driver == "jdbc" || driver == "dameng" || driver == "kingbase" || driver == "db2") {
+		return fmt.Errorf("%s", LegacyJDBCMigrationMessage)
+	}
+	switch driver {
+	case "mysql":
+		if strings.TrimSpace(db) == "" {
+			return fmt.Errorf("MySQL 数据源必须填写数据库名称")
+		}
+	case "mariadb":
+		if strings.TrimSpace(db) == "" {
+			return fmt.Errorf("MariaDB 数据源必须填写数据库名称")
+		}
+	case "starrocks", "doris", "dameng", "kingbase", "db2":
+		if strings.TrimSpace(db) == "" {
+			return fmt.Errorf("%s 数据源必须填写数据库名称", driver)
+		}
+	case "jdbc":
+		url, _ := cfg["url"].(string)
+		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(url)), "jdbc:") {
+			return fmt.Errorf("JDBC 数据源必须填写以 jdbc: 开头的连接 URL")
+		}
+		driverClass, _ := cfg["driverClass"].(string)
+		if strings.TrimSpace(driverClass) == "" {
+			return fmt.Errorf("JDBC 数据源必须填写管理员允许的驱动类")
+		}
 	}
 	return nil
 }
@@ -234,15 +264,117 @@ func restoreImportDocSecrets(ctx context.Context, st *store.Store, cipher *crypt
 	return out, nil
 }
 
-func importSourceDoc(ctx context.Context, st *store.Store, cipher *crypto.Cipher, tenantID, name string, doc map[string]any) error {
+func extractStudioMeta(doc map[string]any) (productID, policyJSON string, present bool, err error) {
+	raw, ok := doc["studio"]
+	if !ok || raw == nil {
+		return "", "", false, nil
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return "", "", false, fmt.Errorf("invalid studio metadata: %w", err)
+	}
+	var meta struct {
+		ProductID string          `json:"productId"`
+		Policy    *catalog.Policy `json:"policy"`
+	}
+	if err := json.Unmarshal(encoded, &meta); err != nil {
+		return "", "", false, fmt.Errorf("invalid studio metadata: %w", err)
+	}
+	if meta.Policy == nil {
+		return strings.TrimSpace(meta.ProductID), "", true, nil
+	}
+	if err := meta.Policy.Validate(); err != nil {
+		return "", "", false, fmt.Errorf("invalid studio policy: %w", err)
+	}
+	return strings.TrimSpace(meta.ProductID), meta.Policy.JSON(), true, nil
+}
+
+func importSourceDoc(ctx context.Context, st *store.Store, cipher *crypto.Cipher, tenantID, name string, doc map[string]any, productID, policyJSON string, hasStudio bool) error {
 	srcType, _ := doc["type"].(string)
+	srcType = strings.TrimSpace(srcType)
 	if err := ValidateSourceDatabase(srcType, doc); err != nil {
 		return fmt.Errorf("invalid source %q: %w", name, err)
+	}
+	if legacy := LegacyJDBCFields(doc); len(legacy) > 0 {
+		return fmt.Errorf("invalid source %q: %s", name, LegacyJDBCMigrationMessage)
 	}
 	valMap := cloneWithoutKind(doc)
 	valMap["name"] = name
 	if _, err := server.UnmarshalYAMLSourceConfig(ctx, name, valMap); err != nil {
 		return fmt.Errorf("invalid source %q: %w", name, err)
+	}
+
+	existing, existingErr := st.GetSource(ctx, tenantID, name)
+	hasExisting := existingErr == nil
+	if existingErr != nil && !errors.Is(existingErr, store.ErrNotFound) {
+		return existingErr
+	}
+	if hasExisting && len(SourceLegacyJDBCFields(existing)) > 0 {
+		return fmt.Errorf("invalid source %q: %s", name, LegacyJDBCMigrationMessage)
+	}
+	productForType, productFound := catalog.ProductForSourceType(srcType)
+	resolvedProductID := srcType
+	if productFound {
+		resolvedProductID = productForType.ID
+	}
+
+	// Native Toolbox YAML cannot express Studio product metadata or policies.
+	// Preserve restrictions when the same source is re-imported; when the
+	// underlying database type changes under the same name, re-resolve the
+	// product while retaining the previous access restrictions.
+	// A product-only Studio block must not implicitly clear restrictions.
+	// An explicit policy: {} still requests a reset.
+	if hasExisting && policyJSON == "" {
+		policyJSON = existing.PolicyJSON
+	}
+	if hasStudio {
+		productID = strings.TrimSpace(productID)
+		if productID == "" {
+			productID = resolvedProductID
+		}
+	} else if hasExisting {
+		if strings.TrimSpace(existing.Type) == srcType {
+			existingProductID := strings.TrimSpace(existing.ProductID)
+			if existingProductID == "" {
+				existingProductID = existing.Type
+			}
+			if _, err := ValidateProductMapping(existingProductID, srcType); err == nil {
+				productID = existingProductID
+			} else {
+				productID = resolvedProductID
+			}
+		} else {
+			productID = resolvedProductID
+		}
+	} else {
+		productID = resolvedProductID
+	}
+	if strings.TrimSpace(policyJSON) == "" {
+		policyJSON = "{}"
+	}
+	policy := catalog.ParsePolicy(policyJSON)
+	if err := policy.Validate(); err != nil {
+		return fmt.Errorf("invalid source %q policy: %w", name, err)
+	}
+	policyJSON = policy.JSON()
+	if _, err := ValidateProductMapping(productID, srcType); err != nil {
+		return fmt.Errorf("invalid source %q: %w", name, err)
+	}
+	sameIdentity := hasExisting && strings.TrimSpace(existing.Type) == srcType && func() bool {
+		id := strings.TrimSpace(existing.ProductID)
+		if id == "" {
+			id = existing.Type
+		}
+		return id == productID
+	}()
+	if sameIdentity {
+		if _, err := ValidateProductForUse(productID, srcType); err != nil {
+			return fmt.Errorf("invalid source %q: %w", name, err)
+		}
+	} else {
+		if _, err := ValidateProductForCreate(productID, srcType); err != nil {
+			return fmt.Errorf("invalid source %q: %w", name, err)
+		}
 	}
 
 	cfgMap := cloneWithoutKeys(doc, "kind", "name", "type")
@@ -257,7 +389,9 @@ func importSourceDoc(ctx context.Context, st *store.Store, cipher *crypto.Cipher
 	_, err := st.UpsertSource(ctx, tenantID, store.Source{
 		Name:       name,
 		Type:       srcType,
+		ProductID:  productID,
 		ConfigJSON: string(rawJSON),
+		PolicyJSON: policyJSON,
 		Enabled:    true,
 	})
 	return err

@@ -22,6 +22,7 @@ import (
 	"github.com/googleapis/mcp-toolbox/internal/server"
 	"github.com/googleapis/mcp-toolbox/internal/sources"
 	"github.com/googleapis/mcp-toolbox/internal/studio/apps"
+	"github.com/googleapis/mcp-toolbox/internal/studio/catalog"
 	studioconfig "github.com/googleapis/mcp-toolbox/internal/studio/config"
 	"github.com/googleapis/mcp-toolbox/internal/studio/crypto"
 	"github.com/googleapis/mcp-toolbox/internal/studio/runtime"
@@ -79,6 +80,7 @@ func (h *APIHandler) Router() chi.Router {
 			r.Get("/meta/schemas", h.getMetaSchemas)
 			r.Get("/skills/ai-development", h.getAIDevelopmentSkill)
 			r.Get("/meta/management-mcp", h.managementStatus)
+		r.Get("/catalog", h.getCatalog)
 			r.Get("/workspaces", h.listWorkspaces)
 			r.Post("/workspaces", h.createWorkspace)
 			r.Get("/tenants", h.listTenants)
@@ -88,6 +90,7 @@ func (h *APIHandler) Router() chi.Router {
 		r.Route("/workspaces/{workspace}", func(r chi.Router) {
 			r.Use(h.workspaceAccessMiddleware("workspace"))
 			r.Get("/", h.getWorkspace)
+		r.Get("/catalog", h.getCatalog)
 			r.With(requireAdmin).Patch("/", h.updateWorkspace)
 			r.With(requireAdmin).Post("/disable", h.disableWorkspace)
 			r.With(requireAdmin).Post("/enable", h.enableWorkspace)
@@ -214,25 +217,51 @@ func (h *APIHandler) listSources(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, err.Error())
 		return
 	}
+	perms := callerPermissions(r.Context())
 	redacted := make([]map[string]any, 0, len(items))
 	for _, s := range items {
 		var cfg map[string]any
 		_ = json.Unmarshal([]byte(s.ConfigJSON), &cfg)
 		plain := cfg
+		decryptErr := error(nil)
 		if h.Cipher != nil {
-			plain, err = h.Cipher.DecryptSensitiveMap(cfg)
+			plain, decryptErr = h.Cipher.DecryptSensitiveMap(cfg)
 		}
-		redacted = append(redacted, map[string]any{
-			"needsConfiguration": err != nil || studioconfig.HasSourcePlaceholder(plain),
+		productID := sourceProductID(s)
+		policy := catalog.ParsePolicy(s.PolicyJSON)
+		_, _, migrationRequired, migrationReason := studioconfig.SourceProductStatus(s)
+		item := map[string]any{
+			"needsConfiguration": decryptErr != nil || studioconfig.HasSourcePlaceholder(plain),
 			"id":                 s.ID,
 			"tenantId":           s.TenantID,
 			"name":               s.Name,
 			"type":               s.Type,
+			"productId":          productID,
+			"policy":             policy,
 			"config":             crypto.RedactSensitiveMap(cfg),
 			"enabled":            s.Enabled,
 			"createdAt":          s.CreatedAt,
 			"updatedAt":          s.UpdatedAt,
-		})
+		}
+		if migrationRequired {
+			item["migrationRequired"] = true
+			item["migrationReason"] = migrationReason
+			item["unavailableReason"] = migrationReason
+		}
+		if p, exists := catalog.Get(productID); exists {
+			item["capabilities"] = p.Capabilities
+			item["installed"] = p.Installed
+			if migrationRequired {
+				item["effectiveOperations"] = []catalog.Capability{}
+			} else {
+				item["effectiveOperations"] = catalog.AllowedOperations(p, policy, perms)
+			}
+			item["available"] = p.Available && !migrationRequired
+			if p.UnavailableReason != "" {
+				item["unavailableReason"] = p.UnavailableReason
+			}
+		}
+		redacted = append(redacted, item)
 	}
 	render.JSON(w, r, map[string]any{"items": redacted})
 }
@@ -243,10 +272,13 @@ func (h *APIHandler) upsertSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name    string         `json:"name"`
-		Type    string         `json:"type"`
-		Config  map[string]any `json:"config"`
-		Enabled *bool          `json:"enabled"`
+		Name              string          `json:"name"`
+		Type              string          `json:"type"`
+		ProductID         string          `json:"productId"`
+		Config            map[string]any  `json:"config"`
+		Policy            *catalog.Policy `json:"policy"`
+		Enabled           *bool           `json:"enabled"`
+		MigrateLegacyJDBC bool            `json:"migrateLegacyJdbc"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, r, http.StatusBadRequest, err.Error())
@@ -255,10 +287,63 @@ func (h *APIHandler) upsertSource(w http.ResponseWriter, r *http.Request) {
 	if req.Config == nil {
 		req.Config = map[string]any{}
 	}
+	if strings.TrimSpace(req.Type) == "" {
+		req.Type = strings.TrimSpace(req.ProductID)
+	}
+	if strings.TrimSpace(req.ProductID) == "" {
+		req.ProductID = req.Type
+	}
+	if req.Type != req.ProductID {
+		writeError(w, r, http.StatusBadRequest, "productId and source type must match")
+		return
+	}
+	existing, existingErr := h.Store.GetSource(r.Context(), t.ID, strings.TrimSpace(req.Name))
+	hasExisting := existingErr == nil
+	if existingErr != nil && !errors.Is(existingErr, store.ErrNotFound) {
+		writeStoreErr(w, r, existingErr)
+		return
+	}
 	plainConfig, err := h.restoreStoredSecrets(r.Context(), t.ID, "source", strings.TrimSpace(req.Name), req.Config)
 	if err != nil {
 		writeError(w, r, http.StatusBadRequest, err.Error())
 		return
+	}
+	if incomingLegacy := studioconfig.LegacyJDBCFields(plainConfig); len(incomingLegacy) > 0 {
+		writeError(w, r, http.StatusBadRequest, studioconfig.LegacyJDBCMigrationMessage)
+		return
+	}
+	if hasExisting && len(studioconfig.SourceLegacyJDBCFields(existing)) > 0 {
+		if !req.MigrateLegacyJDBC {
+			writeError(w, r, http.StatusBadRequest, studioconfig.LegacyJDBCMigrationMessage)
+			return
+		}
+	}
+	var product catalog.Product
+	sameIdentity := hasExisting && existing.Type == req.Type && sourceProductID(existing) == req.ProductID
+	if sameIdentity {
+		// Existing rows may be edited/migrated (for example removing legacy JDBC
+		// launch parameters) even while an optional dependency is unavailable;
+		// test/publish/call still enforce availability.
+		product, err = studioconfig.ValidateProductMapping(req.ProductID, req.Type)
+	} else {
+		product, err = studioconfig.ValidateProductForCreate(req.ProductID, req.Type)
+	}
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	// Preserve the stored policy when an edit omits the policy field.
+	policyJSON := "{}"
+	if req.Policy == nil {
+		if hasExisting && strings.TrimSpace(existing.PolicyJSON) != "" {
+			policyJSON = existing.PolicyJSON
+		}
+	} else {
+		if err := req.Policy.Validate(); err != nil {
+			writeError(w, r, http.StatusBadRequest, err.Error())
+			return
+		}
+		policyJSON = req.Policy.Normalize().JSON()
 	}
 
 	if err := studioconfig.ValidateSourceDatabase(req.Type, plainConfig); err != nil {
@@ -295,7 +380,9 @@ func (h *APIHandler) upsertSource(w http.ResponseWriter, r *http.Request) {
 		return tx.UpsertSource(r.Context(), t.ID, store.Source{
 			Name:       req.Name,
 			Type:       req.Type,
+			ProductID:  req.ProductID,
 			ConfigJSON: string(rawJSON),
+			PolicyJSON: policyJSON,
 			Enabled:    enabled,
 		})
 	})
@@ -304,17 +391,24 @@ func (h *APIHandler) upsertSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	render.JSON(w, r, map[string]any{
-		"updatedAt": saved.UpdatedAt,
-		"id":        saved.ID,
-		"name":      saved.Name,
-		"type":      saved.Type,
-		"config":    crypto.RedactSensitiveMap(plainConfig),
-		"enabled":   saved.Enabled,
+		"updatedAt":          saved.UpdatedAt,
+		"id":                 saved.ID,
+		"name":               saved.Name,
+		"type":               saved.Type,
+		"productId":          saved.ProductID,
+		"policy":             catalog.ParsePolicy(policyJSON),
+		"capabilities":        product.Capabilities,
+		"installed":           product.Installed,
+		"available":           product.Available,
+		"effectiveOperations": catalog.AllowedOperations(product, catalog.ParsePolicy(policyJSON), callerPermissions(r.Context())),
+		"config":              crypto.RedactSensitiveMap(plainConfig),
+		"enabled":             saved.Enabled,
 	})
 }
 
 func (h *APIHandler) testSource(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.resolveTenant(w, r); !ok {
+	t, ok := h.resolveTenant(w, r)
+	if !ok {
 		return
 	}
 	var req struct {
@@ -326,12 +420,33 @@ func (h *APIHandler) testSource(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
+	if req.Config == nil {
+		req.Config = map[string]any{}
+	}
+	if legacy := studioconfig.LegacyJDBCFields(req.Config); len(legacy) > 0 {
+		writeError(w, r, http.StatusBadRequest, studioconfig.LegacyJDBCMigrationMessage)
+		return
+	}
 	if err := studioconfig.ValidateSourceDatabase(req.Type, req.Config); err != nil {
 		writeError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 	if req.Name == "" {
 		req.Name = "connection_test"
+	}
+	existing, existingErr := h.Store.GetSource(r.Context(), t.ID, req.Name)
+	if existingErr != nil && !errors.Is(existingErr, store.ErrNotFound) {
+		writeStoreErr(w, r, existingErr)
+		return
+	}
+	if existingErr == nil && existing.Type == req.Type && sourceProductID(existing) == req.Type {
+		if _, err := studioconfig.ValidateProductForUse(req.Type, req.Type); err != nil {
+			writeError(w, r, http.StatusBadRequest, err.Error())
+			return
+		}
+	} else if _, err := studioconfig.ValidateProductForCreate(req.Type, req.Type); err != nil {
+		writeError(w, r, http.StatusBadRequest, err.Error())
+		return
 	}
 	valMap := cloneMap(req.Config)
 	valMap["name"] = req.Name
@@ -476,20 +591,21 @@ func (h *APIHandler) openStoredSourceForTest(ctx context.Context, tenantID, sour
 			return nil, fmt.Errorf("decrypt source secrets: %w", err)
 		}
 	}
+	if err := studioconfig.ValidateStoredSourceConfig(srcRow, cfgMap, false); err != nil {
+		return nil, err
+	}
 	if readOnly {
 		switch srcRow.Type {
+		case "jdbc", "dameng", "kingbase", "db2":
+			cfgMap["readOnly"] = true
 		case "postgres":
 			params, _ := cfgMap["queryParams"].(map[string]any)
 			if params == nil {
 				params = map[string]any{}
 			}
-			if existing, _ := params["options"].(string); existing != "" {
-				params["options"] = existing + " -c default_transaction_read_only=on"
-			} else {
-				params["options"] = "-c default_transaction_read_only=on"
-			}
+			params["default_transaction_read_only"] = "on"
 			cfgMap["queryParams"] = params
-		case "mysql":
+		case "mysql", "mariadb":
 			params, _ := cfgMap["queryParams"].(map[string]any)
 			if params == nil {
 				params = map[string]any{}
@@ -539,16 +655,40 @@ func (h *APIHandler) getSourceSchema(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = runtime.CloseSource(src) }()
 
-	tables, supported, err := introspectSourceSchema(ctx, src)
+	sourceRow, err := h.Store.GetSource(ctx, t.ID, name)
+	if err != nil {
+		writeStoreErr(w, r, err)
+		return
+	}
+	product, productOK := catalog.Get(sourceProductID(sourceRow))
+	policy := catalog.ParsePolicy(sourceRow.PolicyJSON)
+	if productOK {
+		if err := catalog.Authorize(product, policy, callerPermissions(r.Context()), catalog.CapSchema); err != nil {
+			writeError(w, r, http.StatusForbidden, err.Error())
+			return
+		}
+	}
+	result, err := introspectSourceSchema(ctx, src)
 	if err != nil {
 		writeError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	render.JSON(w, r, map[string]any{
+	response := map[string]any{
 		"source":    name,
-		"supported": supported,
-		"tables":    tables,
-	})
+		"supported": result.Supported,
+		"reason":    result.Reason,
+		"productId": result.ProductID,
+		"protocol":  result.Protocol,
+		"model":     result.Model,
+		"tables":    result.Tables,
+		"objects":   result.Objects,
+		"policy":    policy,
+	}
+	if productOK {
+		response["capabilities"] = product.Capabilities
+		response["effectiveOperations"] = catalog.AllowedOperations(product, policy, callerPermissions(r.Context()))
+	}
+	render.JSON(w, r, response)
 }
 
 type debugInput struct {
@@ -586,6 +726,13 @@ func (h *APIHandler) debugTool(w http.ResponseWriter, r *http.Request) {
 }
 func (h *APIHandler) executeTool(ctx context.Context, tenantID string, req debugInput, readOnly bool) (object, error) {
 	var err error
+	if h.Logger != nil {
+		ctx = util.WithLogger(ctx, h.Logger)
+	}
+	if h.Instrumentation != nil {
+		ctx = util.WithInstrumentation(ctx, h.Instrumentation)
+	}
+	ctx = util.WithUserAgent(ctx, "toolbox-studio")
 	// Match MCP decoding: preserve integer arguments without changing how the
 	// YAML-backed configuration (including parameter defaults) is decoded.
 	var arguments map[string]any
@@ -603,38 +750,68 @@ func (h *APIHandler) executeTool(ctx context.Context, tenantID string, req debug
 	if req.Config == nil {
 		req.Config = map[string]any{}
 	}
+	// Enforce the unified product capability + source policy + caller rules
+	// before opening any source or validating SQL. Unknown tools and tools
+	// without provable read-only semantics are denied rather than defaulted.
+	perms := callerPermissions(ctx)
+	var boundSource store.Source
+	sourceFound := false
+	if req.SourceName != "" {
+		if row, rowErr := h.Store.GetSource(ctx, tenantID, req.SourceName); rowErr == nil {
+			boundSource = row
+			sourceFound = true
+		}
+	}
+	var sem catalog.ToolSemantics
+	if sourceFound {
+		if len(studioconfig.SourceLegacyJDBCFields(boundSource)) > 0 {
+			return nil, errors.New(studioconfig.LegacyJDBCMigrationMessage)
+		}
+		if _, err := studioconfig.ValidateProductForUse(sourceProductID(boundSource), boundSource.Type); err != nil {
+			return nil, err
+		}
+		var err error
+		sem, _, err = studioconfig.PrepareToolConfigForExecution(boundSource, req.Type, perms, req.Config)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		sem = catalog.ToolPolicy(req.Type)
+		if !sem.Known {
+			return nil, fmt.Errorf("unknown tool operation for tool type %q", req.Type)
+		}
+	}
 	if readOnly {
-		switch req.Type {
-		case "sqlite-sql", "postgres-sql", "mysql-sql":
-			dialect := sqlDialectForToolType(req.Type)
+		dialect := sqlDialectForToolType(req.Type)
+		isSQL := strings.HasSuffix(req.Type, "-sql")
+		if isSQL {
 			if err := validateReadOnlyTemplateParameters(req.Config["templateParameters"], dialect); err != nil {
 				return nil, err
 			}
-			stmt, _ := req.Config["statement"].(string)
-			if err := ValidateReadOnlySQL(dialect, stmt); err != nil {
-				return nil, err
-			}
-		default:
-			// Workspace keys and Agent Keys are restricted to the three
-			// read-only-engine SQL types above. A super administrator may
-			// still debug other tool types from Studio, but static SQL
-			// statements still get the defense-in-depth read-only guard.
-			p, _ := principalFromContext(ctx)
-			isAdmin := p.Kind == "admin" || p.Kind == "legacy_admin"
-			if !isAdmin {
-				return nil, fmt.Errorf("tool type %q is not allowed in read-only debug/test", req.Type)
-			}
-			if strings.HasSuffix(req.Type, "-sql") {
-				dialect := sqlDialectForToolType(req.Type)
-				if err := validateReadOnlyTemplateParameters(req.Config["templateParameters"], dialect); err != nil {
+			if stmt, ok := req.Config["statement"].(string); ok && strings.TrimSpace(stmt) != "" {
+				if err := ValidateReadOnlySQL(dialect, stmt); err != nil {
 					return nil, err
 				}
-				if stmt, ok := req.Config["statement"].(string); ok && strings.TrimSpace(stmt) != "" {
-					if err := ValidateReadOnlySQL(dialect, stmt); err != nil {
-						return nil, err
+			}
+		}
+		if sem.Operation == catalog.CapQuery {
+			switch sem.ReadOnly {
+			case catalog.ReadOnlyGuaranteed:
+			case catalog.ReadOnlySQLVerified:
+				if sourceFound {
+					if p, ok := catalog.Get(sourceProductID(boundSource)); ok && !p.ReadOnlyVerification {
+						return nil, fmt.Errorf("product %q cannot prove read-only SQL semantics", p.ID)
 					}
 				}
+			case catalog.ReadOnlyConfigEnforced:
+				if err := studioconfig.EnforceReadOnlyToolConfig(req.Type, req.Config); err != nil {
+					return nil, err
+				}
+			default:
+				return nil, fmt.Errorf("tool type %q cannot prove read-only semantics and is not allowed in read-only debug/test", req.Type)
 			}
+		} else if !perms.Admin {
+			return nil, fmt.Errorf("tool type %q is not allowed in restricted debug/test", req.Type)
 		}
 	}
 
@@ -884,8 +1061,13 @@ func (h *APIHandler) upsertTool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.SourceName != "" {
-		if _, err := h.Store.GetSource(r.Context(), t.ID, req.SourceName); err != nil {
+		sourceRow, err := h.Store.GetSource(r.Context(), t.ID, req.SourceName)
+		if err != nil {
 			writeError(w, r, http.StatusBadRequest, "source does not belong to this workspace")
+			return
+		}
+		if err := studioconfig.ValidateToolPolicyForCaller(sourceRow, req.Type, req.Name, plainConfig, callerPermissions(r.Context())); err != nil {
+			writeError(w, r, http.StatusBadRequest, err.Error())
 			return
 		}
 	}
@@ -1101,8 +1283,24 @@ func (h *APIHandler) upsertEndpoint(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, pb := range req.PrebuiltTools {
-		if _, err := h.Store.GetSource(r.Context(), t.ID, pb.SourceName); err != nil {
+		sourceRow, err := h.Store.GetSource(r.Context(), t.ID, pb.SourceName)
+		if err != nil {
 			writeError(w, r, http.StatusBadRequest, fmt.Sprintf("source %q does not belong to this workspace", pb.SourceName))
+			return
+		}
+		if len(studioconfig.SourceLegacyJDBCFields(sourceRow)) > 0 {
+			writeError(w, r, http.StatusBadRequest, studioconfig.LegacyJDBCMigrationMessage)
+			return
+		}
+		product, err := studioconfig.ValidateProductForUse(sourceProductID(sourceRow), sourceRow.Type)
+		if err != nil {
+			writeError(w, r, http.StatusBadRequest, err.Error())
+			return
+		}
+		policy := catalog.ParsePolicy(sourceRow.PolicyJSON)
+		sem := catalog.PrebuiltToolPolicy(pb.ToolName, "")
+		if err := catalog.AuthorizeTool(product, policy, callerPermissions(r.Context()), sem, false); err != nil {
+			writeError(w, r, http.StatusBadRequest, err.Error())
 			return
 		}
 	}

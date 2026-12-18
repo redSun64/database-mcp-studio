@@ -276,3 +276,7 @@ Vite 开发服务器会将 API 请求代理到 8080 端口。更多内容请参�
 <div align="center">
   <sub>如果这个项目对你有帮助，欢迎点个 Star ⭐</sub>
 </div>
+
+## 多数据源架构
+
+Studio 现已通过统一产品目录接入 MySQL/PostgreSQL 兼容协议、ClickHouse、SQLite、MongoDB、Redis、可选 JDBC 等产品，并在 API、管理代理与已发布 MCP 中统一执行操作策略。详见 [架构说明](docs/studio/multi-datasource-architecture.md)、[新增产品指南](docs/studio/adding-product.md)、[新增驱动指南](docs/studio/adding-driver.md)、[JDBC 驱动接入](docs/studio/jdbc-driver-guide.md) 与 [支持矩阵](docs/studio/verification-matrix.md)。

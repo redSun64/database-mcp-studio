@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/googleapis/mcp-toolbox/internal/studio/catalog"
 	"github.com/googleapis/mcp-toolbox/internal/studio/config"
 	"github.com/googleapis/mcp-toolbox/internal/studio/runtime"
 	"github.com/googleapis/mcp-toolbox/internal/studio/store"
@@ -65,9 +66,6 @@ func (h *APIHandler) agentRPC(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func databaseDriver(driver string) bool {
-	return driver == "mysql" || driver == "postgres" || driver == "sqlite"
-}
 
 func (h *APIHandler) agentCall(ctx context.Context, t store.Tenant, key store.AgentKey, name string, args json.RawMessage) (any, error) {
 	if len(args) == 0 {
@@ -126,20 +124,36 @@ func (h *APIHandler) agentCall(ctx context.Context, t store.Tenant, key store.Ag
 		return config.ReadDraft(snap, true, input.Kind, input.Name)
 	case "get_schema":
 		for _, s := range snap.Sources {
-			if s.Name == input.Source && s.Enabled && databaseDriver(s.Type) {
-				ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-				defer cancel()
-				src, err := h.openStoredSource(ctx, t.ID, input.Source)
-				if err != nil {
-					return nil, errors.New("cannot open database")
-				}
-				defer runtime.CloseSource(src)
-				tables, ok, err := introspectSourceSchema(ctx, src)
-				if err != nil || !ok {
-					return nil, errors.New("cannot read schema")
-				}
-				return tables, nil
+			if s.Name != input.Source || !s.Enabled {
+				continue
 			}
+			if len(config.SourceLegacyJDBCFields(s)) > 0 {
+				return nil, errors.New(config.LegacyJDBCMigrationMessage)
+			}
+			product, err := config.ValidateProductForUse(sourceProductID(s), s.Type)
+			if err != nil {
+				return nil, err
+			}
+			policy := catalog.ParsePolicy(s.PolicyJSON)
+			perms := catalog.RestrictedPermissions("agent", nil)
+			if err := catalog.Authorize(product, policy, perms, catalog.CapSchema); err != nil {
+				return nil, err
+			}
+			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			src, err := h.openStoredSource(ctx, t.ID, input.Source)
+			if err != nil {
+				return nil, errors.New("cannot open database")
+			}
+			defer runtime.CloseSource(src)
+			result, err := introspectSourceSchema(ctx, src)
+			if err != nil || !result.Supported {
+				return nil, errors.New("cannot read schema")
+			}
+			if result.Model == "sql" {
+				return result.Tables, nil
+			}
+			return result.Objects, nil
 		}
 		return nil, errors.New("database unavailable")
 	case "prepare_file_upload", "test_tool":
@@ -156,7 +170,25 @@ func (h *APIHandler) agentCall(ctx context.Context, t store.Tenant, key store.Ag
 		if !v.Enabled || v.Name != input.Name || v.SourceName != key.TestSource || key.TestSource == "" || v.AuthRequiredJSON != "" && v.AuthRequiredJSON != "[]" {
 			continue
 		}
-		if v.Type != "mysql-sql" && v.Type != "postgres-sql" && v.Type != "sqlite-sql" {
+		if !strings.HasSuffix(v.Type, "-sql") || catalog.OperationForToolType(v.Type) != catalog.CapQuery {
+			continue
+		}
+		var sourceRow store.Source
+		foundSource := false
+		for _, s := range snap.Sources {
+			if s.Name == v.SourceName {
+				sourceRow, foundSource = s, true
+				break
+			}
+		}
+		if !foundSource {
+			continue
+		}
+		product, err := config.ValidateProductForUse(sourceProductID(sourceRow), sourceRow.Type)
+		if err != nil || !product.ReadOnlyVerification {
+			continue
+		}
+		if err := catalog.Authorize(product, catalog.ParsePolicy(sourceRow.PolicyJSON), catalog.RestrictedPermissions("agent", nil), catalog.CapQuery); err != nil {
 			continue
 		}
 		var cfg object

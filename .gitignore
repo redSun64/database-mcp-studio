@@ -41,5 +41,12 @@ toolbox.exe
 /web/**/*.tsbuildinfo
 /studio
 /studio.exe
+
+# Optional JDBC bridge build artifacts and local vendor driver jars
+/jdbc-bridge/build/
+/jdbc-bridge/out/
+/jdbc-drivers/*.jar
 /database-mcp-studio
 /database-mcp-studio.exe
+/database-mcp-studio.exe~
+/studio-local.*.log

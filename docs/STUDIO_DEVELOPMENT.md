@@ -77,3 +77,15 @@ CGO_ENABLED=0 go test -count=1 -v ./internal/studio/... ./internal/server/primit
 ```
 
 > The pure-Go build uses go-ora. The optional godror import requires CGO. For local agent setup, see [Management MCP](management-mcp.md).
+
+## Multi-datasource architecture (2026-12)
+
+- [Architecture, policy, upgrade/rollback and YAML metadata](studio/multi-datasource-architecture.md)
+- [Adding a product](studio/adding-product.md)
+- [Adding a protocol driver](studio/adding-driver.md)
+- [JDBC vendor driver guide (H2 verified)](studio/jdbc-driver-guide.md)
+- [Support matrix and verification record](studio/verification-matrix.md)
+- [New connection product picker](studio/new-connection-picker.md)
+- [Distribution manifest and upgrade notes](studio/distribution-manifest.md)
+- [New connection product picker (with screenshots)](studio/new-connection-picker.md)
+- [Distribution manifest, bundled/uninstalled drivers and upgrade notes](studio/distribution-manifest.md)

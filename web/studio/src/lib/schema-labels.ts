@@ -102,7 +102,58 @@ const labels: Record<string, string> = {
   "输入参数": "Input parameters",
   "填写要连接的数据库名称": "Enter the database name",
   "返回查询元数据": "Include query metadata",
-  "数据库文件路径": "Database file path"
+  "模板参数": "Template parameters",
+  "常用": "Common",
+  "关系型数据库": "Relational databases",
+  "数据分析": "Analytics",
+  "数仓分析": "Analytics / warehouse",
+  "图谱/向量": "Graph / vector",
+  "时序数据库": "Time series",
+  "消息队列": "Message queues",
+  "注册与配置": "Registry / config",
+  "国产数据库": "Domestic databases",
+  "轻量数据库": "Lightweight databases",
+  "文档/缓存/检索": "Document / cache / search",
+  "其他": "Other",
+  "全部": "All",
+  "达梦数据库": "Dameng",
+  "人大金仓": "Kingbase",
+  "旧版通用适配": "Legacy generic adapter",
+  "JDBC（旧版通用适配）": "JDBC (legacy generic adapter)",
+  "达梦数据库（需部署管理员预置厂商 JDBC 驱动）": "Dameng database (requires an administrator-provisioned JDBC driver preset).",
+  "人大金仓 KingbaseES（需部署管理员预置厂商 JDBC 驱动）": "KingbaseES database (requires an administrator-provisioned JDBC driver preset).",
+  "IBM DB2（需部署管理员预置厂商 JDBC 驱动）": "IBM DB2 (requires an administrator-provisioned JDBC driver preset).",
+  "旧版通用 JDBC 适配，仅保留已有连接与工具引用，不作为新建数据源类型": "Legacy generic JDBC adapter retained for existing sources and tool references; not selectable for new connections.",
+  "MariaDB 关系型数据库（复用 MySQL 协议）": "MariaDB relational database using the MySQL protocol.",
+  "数据库文件路径": "Database file path",
+  "JDBC（可选 Java 桥接）": "JDBC (optional Java bridge)",
+  "通过隔离的 Java 进程加载厂商 JDBC 驱动（参数化查询与结构浏览）": "Load vendor JDBC drivers in an isolated Java process for parameterized queries and schema browsing.",
+  "StarRocks 实时分析数据库（复用 MySQL 协议，仅参数化查询）": "StarRocks analytical database using the MySQL protocol with parameterized queries only.",
+  "Apache Doris 分析型数据库（复用 MySQL 协议，仅参数化查询）": "Apache Doris analytical database using the MySQL protocol with parameterized queries only.",
+  "JDBC 连接 URL": "JDBC connection URL",
+  "JDBC 驱动类": "JDBC driver class",
+  "驱动 JAR 路径": "Driver JAR path",
+  "驱动允许目录": "Allowed driver directory",
+  "查询超时": "Query timeout",
+  "返回行上限": "Max rows",
+  "登录超时（秒）": "Login timeout (seconds)",
+  "Java 可执行文件": "Java executable",
+  "JDBC 桥接 classpath": "JDBC bridge classpath",
+  "使用 TLS": "Use TLS",
+  "协议": "Protocol",
+  "加密方式": "Encryption mode",
+  "查询超时（秒）": "Query timeout (seconds)",
+  "SQL 注释": "SQL commenter",
+  "连接测试": "Connection test",
+  "结构浏览": "Schema browser",
+  "参数化查询": "Parameterized query",
+  "非 SQL 操作": "Non-SQL operation",
+  "关系型": "Relational",
+  "分析型": "Analytics",
+  "文档与搜索": "Document & search",
+  "键值与宽列": "Key-value & wide column",
+  "图数据库": "Graph",
+  "接口": "API"
 };
 
 // Only translate display metadata. IDs, enum values and defaults stay unchanged.
@@ -130,5 +181,25 @@ export function englishSchemas(data: Schemas): Schemas {
     prebuiltTools: Object.fromEntries(Object.entries(data.prebuiltTools ?? {}).map(([type, tools]) => [
       type, tools.map(tool => ({ ...tool, label: translate(tool.label), description: translate(tool.description) })),
     ])),
+  };
+}
+
+export function englishCatalog(data: import("@toolbox-studio/shared").CatalogResponse): import("@toolbox-studio/shared").CatalogResponse {
+  return {
+    ...data,
+    categories: data.categories.map(category => ({ ...category, label: translate(category.label) })),
+    products: data.products.map(product => ({
+      ...product,
+      label: translate(product.label),
+      description: translate(product.description),
+      categoryLabel: translate(product.categoryLabel),
+      aliases: product.aliases?.map(alias => translate(alias)),
+      fields: product.fields.map(field => ({
+        ...field,
+        title: translate(field.title),
+        placeholder: field.placeholder && translate(field.placeholder),
+        description: field.description && translate(field.description),
+      })),
+    })),
   };
 }

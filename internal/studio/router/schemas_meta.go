@@ -6,33 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	srcarcadedb "github.com/googleapis/mcp-toolbox/internal/sources/arcadedb"
-	srccassandra "github.com/googleapis/mcp-toolbox/internal/sources/cassandra"
-	srcclickhouse "github.com/googleapis/mcp-toolbox/internal/sources/clickhouse"
-	srccockroachdb "github.com/googleapis/mcp-toolbox/internal/sources/cockroachdb"
-	srccouchbase "github.com/googleapis/mcp-toolbox/internal/sources/couchbase"
-	srcdgraph "github.com/googleapis/mcp-toolbox/internal/sources/dgraph"
-	srcelasticsearch "github.com/googleapis/mcp-toolbox/internal/sources/elasticsearch"
-	srcfalkordb "github.com/googleapis/mcp-toolbox/internal/sources/falkordb"
-	srcfirebird "github.com/googleapis/mcp-toolbox/internal/sources/firebird"
-	srchttp "github.com/googleapis/mcp-toolbox/internal/sources/http"
-	srcmindsdb "github.com/googleapis/mcp-toolbox/internal/sources/mindsdb"
-	srcmongodb "github.com/googleapis/mcp-toolbox/internal/sources/mongodb"
-	srcmssql "github.com/googleapis/mcp-toolbox/internal/sources/mssql"
-	srcmysql "github.com/googleapis/mcp-toolbox/internal/sources/mysql"
-	srcneo4j "github.com/googleapis/mcp-toolbox/internal/sources/neo4j"
-	srcoceanbase "github.com/googleapis/mcp-toolbox/internal/sources/oceanbase"
-	srcoracle "github.com/googleapis/mcp-toolbox/internal/sources/oracle"
-	srcpostgres "github.com/googleapis/mcp-toolbox/internal/sources/postgres"
-	srcredis "github.com/googleapis/mcp-toolbox/internal/sources/redis"
-	srcscylladb "github.com/googleapis/mcp-toolbox/internal/sources/scylladb"
-	srcsinglestore "github.com/googleapis/mcp-toolbox/internal/sources/singlestore"
-	srcsnowflake "github.com/googleapis/mcp-toolbox/internal/sources/snowflake"
-	srcsqlite "github.com/googleapis/mcp-toolbox/internal/sources/sqlite"
-	srctidb "github.com/googleapis/mcp-toolbox/internal/sources/tidb"
-	srctrino "github.com/googleapis/mcp-toolbox/internal/sources/trino"
-	srcvalkey "github.com/googleapis/mcp-toolbox/internal/sources/valkey"
-	srcyugabytedb "github.com/googleapis/mcp-toolbox/internal/sources/yugabytedb"
+	"github.com/googleapis/mcp-toolbox/internal/studio/catalog"
 	"github.com/googleapis/mcp-toolbox/internal/studio/crypto"
 	toolarcadedbexecutecypher "github.com/googleapis/mcp-toolbox/internal/tools/arcadedb/arcadedbexecutecypher"
 	toolarcadedbexecutesql "github.com/googleapis/mcp-toolbox/internal/tools/arcadedb/arcadedbexecutesql"
@@ -115,35 +89,7 @@ type TypeDescriptor struct {
 // Registering a driver here links its decoder and derives editor fields from its YAML contract.
 func BuiltinSchemas() map[string][]TypeDescriptor {
 	return map[string][]TypeDescriptor{
-		"sources": {
-			describe("arcadedb", "ArcadeDB", "", srcarcadedb.Config{}),
-			describe("cassandra", "Cassandra", "", srccassandra.Config{}),
-			describe("clickhouse", "ClickHouse", "", srcclickhouse.Config{}),
-			describe("cockroachdb", "CockroachDB", "", srccockroachdb.Config{}),
-			describe("couchbase", "Couchbase", "", srccouchbase.Config{}),
-			describe("dgraph", "Dgraph", "", srcdgraph.Config{}),
-			describe("elasticsearch", "Elasticsearch", "", srcelasticsearch.Config{}),
-			describe("falkordb", "FalkorDB", "", srcfalkordb.Config{}),
-			describe("firebird", "Firebird", "", srcfirebird.Config{}),
-			describe("http", "HTTP", "", srchttp.Config{}),
-			describe("mindsdb", "MindsDB", "", srcmindsdb.Config{}),
-			describe("mongodb", "MongoDB", "", srcmongodb.Config{}),
-			describe("mssql", "SQL Server", "", srcmssql.Config{}),
-			describe("mysql", "MySQL", "", srcmysql.Config{}),
-			describe("neo4j", "Neo4j", "", srcneo4j.Config{}),
-			describe("oceanbase", "OceanBase", "", srcoceanbase.Config{}),
-			describe("oracle", "Oracle", "", srcoracle.Config{}),
-			describe("postgres", "PostgreSQL", "", srcpostgres.Config{}),
-			describe("redis", "Redis", "", srcredis.Config{}),
-			describe("scylladb", "ScyllaDB", "", srcscylladb.Config{}),
-			describe("singlestore", "SingleStore", "", srcsinglestore.Config{}),
-			describe("snowflake", "Snowflake", "", srcsnowflake.Config{}),
-			describe("sqlite", "SQLite", "", srcsqlite.Config{}),
-			describe("tidb", "TiDB", "", srctidb.Config{}),
-			describe("trino", "Trino", "", srctrino.Config{}),
-			describe("valkey", "Valkey", "", srcvalkey.Config{}),
-			describe("yugabytedb", "YugabyteDB", "", srcyugabytedb.Config{}),
-		},
+		"sources": productDescriptors(),
 		"tools": {
 			describe("clickhouse-sql", "参数化 SQL", "clickhouse", toolclickhousesql.Config{}),
 			describe("cockroachdb-sql", "参数化 SQL", "cockroachdb", toolcockroachdbsql.Config{}),
@@ -198,6 +144,13 @@ func BuiltinSchemas() map[string][]TypeDescriptor {
 			describe("tidb-execute-sql", "自由 SQL", "tidb", tooltidbexecutesql.Config{}),
 			describe("trino-execute-sql", "自由 SQL", "trino", tooltrinoexecutesql.Config{}),
 			describe("valkey", "Valkey 命令", "valkey", toolvalkey.Config{}),
+			describeGenericSQL("mariadb-sql", "参数化 SQL", "mariadb"),
+			describeGenericSQL("starrocks-sql", "参数化 SQL", "starrocks"),
+			describeGenericSQL("doris-sql", "参数化 SQL", "doris"),
+			describeGenericSQL("jdbc-sql", "参数化 SQL", "jdbc"),
+			describeGenericSQL("dameng-sql", "参数化 SQL", "dameng"),
+			describeGenericSQL("kingbase-sql", "参数化 SQL", "kingbase"),
+			describeGenericSQL("db2-sql", "参数化 SQL", "db2"),
 		},
 	}
 }
@@ -318,3 +271,43 @@ func describe(id, label, source string, config any) TypeDescriptor {
 	}
 	return d
 }
+
+// productDescriptors exposes the backend product catalog through the legacy
+// /meta/schemas endpoint so existing clients keep working during upgrades.
+func productDescriptors() []TypeDescriptor {
+	products := catalog.List()
+	out := make([]TypeDescriptor, 0, len(products))
+	for _, p := range products {
+		// Directory-only products without a bundled source adapter/driver are
+		// intentionally absent from the legacy field-schema endpoint.
+		if len(p.Fields) == 0 {
+			continue
+		}
+		fields := make([]FieldSchema, 0, len(p.Fields))
+		for _, f := range p.Fields {
+			fields = append(fields, FieldSchema{
+				Name: f.Name, Title: f.Title, Type: f.Type, Required: f.Required,
+				Secret: f.Secret, Placeholder: f.Placeholder, Default: f.Default,
+				Enum: f.Enum, Description: f.Description,
+			})
+		}
+		out = append(out, TypeDescriptor{
+			Type: p.ID, Label: p.Label, Category: "source", Description: p.Description, Fields: fields,
+		})
+	}
+	return out
+}
+
+func describeGenericSQL(id, label, source string) TypeDescriptor {
+	return TypeDescriptor{
+		Type: id, Label: label, SourceType: source, Category: "tool", Description: label,
+		Fields: []FieldSchema{
+			{Name: "statement", Title: msgStatement, Type: "string", Required: true},
+			{Name: "parameters", Title: "输入参数", Type: "array"},
+			{Name: "templateParameters", Title: "模板参数", Type: "array"},
+			{Name: "includeQueryMeta", Title: "返回查询元数据", Type: "boolean"},
+		},
+	}
+}
+
+const msgStatement = "查询语句"

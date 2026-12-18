@@ -24,6 +24,7 @@ import (
 	"github.com/googleapis/mcp-toolbox/internal/server/mcp/jsonrpc"
 	mcputil "github.com/googleapis/mcp-toolbox/internal/server/mcp/util"
 	v20241105 "github.com/googleapis/mcp-toolbox/internal/server/mcp/v20241105"
+	"github.com/googleapis/mcp-toolbox/internal/studio/catalog"
 	"github.com/googleapis/mcp-toolbox/internal/studio/runtime"
 	"github.com/googleapis/mcp-toolbox/internal/studio/store"
 	"github.com/googleapis/mcp-toolbox/internal/telemetry"
@@ -800,6 +801,10 @@ func (h *MCPHandler) processMessage(
 			} `json:"params"`
 		}
 		_ = json.Unmarshal(body, &req)
+		if authErr := authorizeRuntimeTool(rt, req.Params.Name); authErr != nil {
+			res := jsonrpc.NewError(base.Id, jsonrpc.INVALID_PARAMS, authErr.Error(), nil)
+			return "", res, base.Method, req.Params.Name, authErr
+		}
 		res, err := mcp.ProcessMethod(ctx, protocolVersion, base.Id, base.Method, ep.Group, rt.PrimitiveMgr, body, header)
 		return "", res, base.Method, req.Params.Name, err
 
@@ -869,4 +874,33 @@ func mapJSONRPCStatus(w http.ResponseWriter, r *http.Request, rpcErr jsonrpc.JSO
 			render.Status(r, mcpErr.Code)
 		}
 	}
+}
+
+// authorizeRuntimeTool re-validates product installation/availability, source
+// policy and tool semantics at MCP call time so deployment dependency changes
+// or unknown operations cannot bypass publication-time checks.
+func authorizeRuntimeTool(rt *runtime.TenantRuntime, toolName string) error {
+	meta, ok := rt.ToolMeta[toolName]
+	if !ok {
+		if _, exists := rt.PrimitiveMgr.GetTool(toolName); !exists {
+			return fmt.Errorf("tool %q does not exist", toolName)
+		}
+		return fmt.Errorf("unknown tool operation for %q", toolName)
+	}
+	if !meta.Semantics.Known {
+		return fmt.Errorf("unknown tool operation for %q", toolName)
+	}
+	if meta.SourceName == "" {
+		return nil
+	}
+	srcMeta, ok := rt.SourceMeta[meta.SourceName]
+	if !ok {
+		return fmt.Errorf("source %q is not part of the published runtime", meta.SourceName)
+	}
+	product, ok := catalog.Get(srcMeta.ProductID)
+	if !ok {
+		return fmt.Errorf("unknown data source product %q", srcMeta.ProductID)
+	}
+	policy := catalog.ParsePolicy(srcMeta.PolicyJSON)
+	return catalog.AuthorizeTool(product, policy, catalog.AdminPermissions("endpoint"), meta.Semantics, true)
 }

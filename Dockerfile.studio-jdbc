@@ -1,0 +1,43 @@
+# Optional Studio image with Java runtime + JDBC bridge.
+# The default Dockerfile.studio intentionally has no Java dependency.
+
+# Stage 1: Build JDBC bridge
+FROM eclipse-temurin:21-jdk AS jdbc-builder
+WORKDIR /jdbc-bridge
+COPY jdbc-bridge/ ./
+RUN mkdir -p build/classes && \
+    find src/main/java -name '*.java' > build/sources.list && \
+    javac -encoding UTF-8 -d build/classes @build/sources.list && \
+    jar --create --file build/jdbc-bridge.jar --main-class studio.jdbc.JdbcBridge -C build/classes .
+
+# Stage 2: Build Studio UI
+FROM node:24-slim AS frontend
+WORKDIR /app/web
+RUN corepack enable && corepack prepare pnpm@11.20.0 --activate
+COPY web/pnpm-workspace.yaml web/package.json web/pnpm-lock.yaml ./
+COPY web/packages/shared/package.json ./packages/shared/
+COPY web/studio/package.json ./studio/
+RUN pnpm install --frozen-lockfile
+COPY web/ ./
+RUN pnpm build
+
+# Stage 3: Build Go binary with embedded Studio SPA
+FROM golang:1.27 AS backend
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+COPY --from=frontend /app/web/studio/dist ./web/studio/dist
+RUN CGO_ENABLED=1 go build -o /toolbox-studio .
+
+# Stage 4: Runtime with Java 21 + bridge JAR; drivers are mounted at runtime.
+FROM eclipse-temurin:21-jre
+WORKDIR /app
+COPY --from=backend /toolbox-studio /app/toolbox-studio
+COPY --from=jdbc-builder /jdbc-bridge/build/jdbc-bridge.jar /app/jdbc-bridge.jar
+RUN mkdir -p /app/jdbc-drivers && useradd --system --uid 10001 studio
+USER studio
+ENV TOOLBOX_JDBC_BRIDGE_JAR=/app/jdbc-bridge.jar
+ENV TOOLBOX_JDBC_DRIVER_DIR=/app/jdbc-drivers
+EXPOSE 8080
+ENTRYPOINT ["/app/toolbox-studio", "studio", "--address", "0.0.0.0", "--port", "8080"]

@@ -175,6 +175,14 @@ func (s *Source) RedisClient() RedisClient {
 	return s.Client
 }
 
+// Close releases the Redis client connection pool.
+func (s *Source) Close() error {
+	if c, ok := s.Client.(interface{ Close() error }); ok && c != nil {
+		return c.Close()
+	}
+	return nil
+}
+
 func (s *Source) RunCommand(ctx context.Context, cmds [][]any) (any, error) {
 	// Execute commands
 	responses := make([]*redis.Cmd, len(cmds))

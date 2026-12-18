@@ -13,6 +13,7 @@ import (
 	"github.com/googleapis/mcp-toolbox/internal/group"
 	"github.com/googleapis/mcp-toolbox/internal/server"
 	"github.com/googleapis/mcp-toolbox/internal/studio/apps"
+	"github.com/googleapis/mcp-toolbox/internal/studio/catalog"
 	"github.com/googleapis/mcp-toolbox/internal/studio/crypto"
 	"github.com/googleapis/mcp-toolbox/internal/studio/store"
 )
@@ -90,6 +91,10 @@ func buildServerConfig(ctx context.Context, snap store.TenantSnapshot, cipher *c
 		if !draft && HasSourcePlaceholder(rawMap) {
 			return cfg, nil, fmt.Errorf("source %q: replace environment placeholders in Data sources before publishing", src.Name)
 		}
+		if err := ValidateStoredSourceConfig(src, rawMap, true); err != nil {
+			return cfg, nil, err
+		}
+		applyReadOnlySourceConfig(src, rawMap)
 		rawMap["name"] = src.Name
 		rawMap["type"] = src.Type
 		sc, err := server.UnmarshalYAMLSourceConfig(ctx, src.Name, rawMap)
@@ -127,10 +132,12 @@ func buildServerConfig(ctx context.Context, snap store.TenantSnapshot, cipher *c
 		if !t.Enabled {
 			continue
 		}
+		var boundSource store.Source
 		if t.SourceName != "" {
 			if _, ok := enabledSources[t.SourceName]; !ok {
 				return cfg, nil, fmt.Errorf("tool %q references missing or disabled source %q", t.Name, t.SourceName)
 			}
+			boundSource, _ = sourceByID(snap, snap.Tenant.ID, t.SourceName)
 		}
 		rawMap, err := decodeJSONMap(t.ConfigJSON)
 		if err != nil {
@@ -162,6 +169,11 @@ func buildServerConfig(ctx context.Context, snap store.TenantSnapshot, cipher *c
 				return cfg, nil, fmt.Errorf("tool %q references missing or disabled app %q", t.Name, t.UIResourceName)
 			}
 			rawMap["ui"] = ToolUI(rawMap, t.UIResourceName)
+		}
+		if t.SourceName != "" {
+			if err := validateToolOperation(boundSource, t.Type, t.Name, rawMap, false); err != nil {
+				return cfg, nil, err
+			}
 		}
 
 		tc, err := server.UnmarshalYAMLToolConfig(ctx, t.Name, rawMap)
@@ -231,8 +243,13 @@ func buildServerConfig(ctx context.Context, snap store.TenantSnapshot, cipher *c
 					return cfg, nil, fmt.Errorf("endpoint %q prebuilt tool %q (%s) collides with %s", ep.Slug, exposedName, originKey, prevOrigin)
 				}
 			} else {
-				tc, _, err := BuildPrebuiltToolConfig(ctx, srcType, pb.SourceName, exposedName, pb.ToolName)
+				tc, rawDoc, err := BuildPrebuiltToolConfig(ctx, srcType, pb.SourceName, exposedName, pb.ToolName)
 				if err != nil {
+					return cfg, nil, fmt.Errorf("endpoint %q: %w", ep.Slug, err)
+				}
+				boundSource, _ := sourceByID(snap, snap.Tenant.ID, pb.SourceName)
+				toolType, _ := rawDoc["type"].(string)
+				if err := validateToolOperation(boundSource, toolType, pb.ToolName, rawDoc, true); err != nil {
 					return cfg, nil, fmt.Errorf("endpoint %q: %w", ep.Slug, err)
 				}
 				cfg.ToolConfigs[exposedName] = tc
@@ -303,6 +320,17 @@ func workspaceDocuments(snap store.TenantSnapshot, agent bool) ([]document, erro
 		m["kind"] = "source"
 		m["name"] = src.Name
 		m["type"] = src.Type
+		productID := strings.TrimSpace(src.ProductID)
+		if productID == "" {
+			productID = src.Type
+		}
+		policy := catalog.ParsePolicy(src.PolicyJSON)
+		if productID != src.Type || policy.ReadOnly || len(policy.AllowedOperations) > 0 || len(policy.DeniedOperations) > 0 {
+			m["studio"] = map[string]any{
+				"productId": productID,
+				"policy":    policy,
+			}
+		}
 		docs = append(docs, m)
 	}
 

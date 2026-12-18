@@ -276,3 +276,7 @@ Brand icons in [source-icons.ts](web/studio/src/lib/source-icons.ts) include ass
 <div align="center">
   <sub>If Studio is useful to you, consider giving it a star ⭐</sub>
 </div>
+
+## Multi-datasource architecture
+
+Studio now exposes a backend product catalog covering MySQL/PostgreSQL-compatible protocols, ClickHouse, SQLite, MongoDB, Redis and optional JDBC, with one operation-policy model enforced across REST, management agent and published MCP runtime. See [architecture](docs/studio/multi-datasource-architecture.md), [adding a product](docs/studio/adding-product.md), [adding a driver](docs/studio/adding-driver.md), [JDBC driver guide](docs/studio/jdbc-driver-guide.md) and [support matrix](docs/studio/verification-matrix.md).

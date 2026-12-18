@@ -17,6 +17,7 @@ import (
 	"github.com/googleapis/mcp-toolbox/internal/studio/store"
 	"github.com/googleapis/mcp-toolbox/internal/telemetry"
 	"github.com/googleapis/mcp-toolbox/internal/util"
+	"github.com/googleapis/mcp-toolbox/internal/studio/catalog"
 )
 
 const defaultDrainTimeout = 30 * time.Second
@@ -39,6 +40,18 @@ func (e EndpointRuntime) AllowsUIResource(uri string) bool {
 	return ok
 }
 
+// SourceRuntimeMeta stores the product/policy identity for call-time checks.
+type SourceRuntimeMeta struct {
+	ProductID  string
+	PolicyJSON string
+}
+
+// ToolRuntimeMeta links a published tool to its source and operation semantics.
+type ToolRuntimeMeta struct {
+	SourceName string
+	Semantics  catalog.ToolSemantics
+}
+
 // TenantRuntime is an immutable, reference-counted runtime snapshot for one workspace.
 type TenantRuntime struct {
 	WorkspaceID  string
@@ -48,6 +61,8 @@ type TenantRuntime struct {
 	PrimitiveMgr *primitives.PrimitiveManager
 	Sources      map[string]sources.Source
 	Endpoints    map[string]EndpointRuntime
+	SourceMeta   map[string]SourceRuntimeMeta
+	ToolMeta     map[string]ToolRuntimeMeta
 
 	mu        sync.Mutex
 	refs      int64
@@ -181,6 +196,10 @@ func (m *TenantRuntimeManager) Build(ctx context.Context, snap store.TenantSnaps
 		_ = CloseAllSources(sourcesMap)
 		return nil, fmt.Errorf("initialize primitives: %w", err)
 	}
+	if err := applyRuntimeSourcePolicies(initCtx, snap, sourcesMap); err != nil {
+		_ = CloseAllSources(sourcesMap)
+		return nil, fmt.Errorf("apply source policies: %w", err)
+	}
 
 	endpoints := make(map[string]EndpointRuntime, len(epMetas))
 	for slug, meta := range epMetas {
@@ -201,6 +220,36 @@ func (m *TenantRuntimeManager) Build(ctx context.Context, snap store.TenantSnaps
 		}
 	}
 
+	sourceMeta := make(map[string]SourceRuntimeMeta, len(snap.Sources))
+	for _, s := range snap.Sources {
+		if !s.Enabled {
+			continue
+		}
+		productID := s.ProductID
+		if productID == "" {
+			productID = s.Type
+		}
+		sourceMeta[s.Name] = SourceRuntimeMeta{ProductID: productID, PolicyJSON: s.PolicyJSON}
+	}
+	toolMeta := make(map[string]ToolRuntimeMeta, len(toolsMap))
+	prebuiltNames := map[string]string{}
+	for _, ep := range snap.Endpoints {
+		bindings, _ := studioconfig.DecodePrebuiltBindings(ep.PrebuiltToolsJSON)
+		for _, binding := range bindings {
+			prebuiltNames[binding.EffectiveName()] = binding.ToolName
+		}
+	}
+	for name, tc := range srvCfg.ToolConfigs {
+		if tc == nil {
+			continue
+		}
+		sem := catalog.ToolPolicy(tc.ToolConfigType())
+		if pbName, isPrebuilt := prebuiltNames[name]; isPrebuilt {
+			sem = catalog.PrebuiltToolPolicy(pbName, tc.ToolConfigType())
+		}
+		toolMeta[name] = ToolRuntimeMeta{SourceName: tc.GetSourceName(), Semantics: sem}
+	}
+
 	pm := primitives.NewPrimitiveManager(
 		sourcesMap,
 		authServicesMap,
@@ -212,7 +261,10 @@ func (m *TenantRuntimeManager) Build(ctx context.Context, snap store.TenantSnaps
 		groupsMap,
 	)
 
-	return newTenantRuntime(snap.Tenant.ID, snap.Tenant.Slug, 0, pm, sourcesMap, endpoints), nil
+	runtime := newTenantRuntime(snap.Tenant.ID, snap.Tenant.Slug, 0, pm, sourcesMap, endpoints)
+	runtime.SourceMeta = sourceMeta
+	runtime.ToolMeta = toolMeta
+	return runtime, nil
 }
 
 // Activate atomically swaps a prepared candidate into service and retires the

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/render"
+	"github.com/googleapis/mcp-toolbox/internal/studio/catalog"
 	"github.com/googleapis/mcp-toolbox/internal/studio/config"
 	"github.com/googleapis/mcp-toolbox/internal/studio/store"
 	"net/http"
@@ -97,7 +98,21 @@ func (h *APIHandler) agentKeys(w http.ResponseWriter, r *http.Request) {
 		}
 		if input.TestSource != "" {
 			src, err := h.Store.GetSource(ctx, t.ID, input.TestSource)
-			if err != nil || !src.Enabled || !databaseDriver(src.Type) {
+			if err != nil || !src.Enabled {
+				writeError(w, r, 400, "invalid test source")
+				return
+			}
+			if len(config.SourceLegacyJDBCFields(src)) > 0 {
+				writeError(w, r, 400, "invalid test source")
+				return
+			}
+			product, err := config.ValidateProductForUse(sourceProductID(src), src.Type)
+			if err != nil || !product.ReadOnlyVerification {
+				writeError(w, r, 400, "invalid test source")
+				return
+			}
+			policy := catalog.ParsePolicy(src.PolicyJSON)
+			if err := catalog.Authorize(product, policy, catalog.RestrictedPermissions("agent", nil), catalog.CapQuery); err != nil {
 				writeError(w, r, 400, "invalid test source")
 				return
 			}

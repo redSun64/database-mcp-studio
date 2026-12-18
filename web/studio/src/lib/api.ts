@@ -1,13 +1,15 @@
 import type {
   AppItem,
   AuditLogItem,
+  CatalogResponse,
   DeploymentItem,
   EndpointItem,
   EndpointTokenMeta,
   PrebuiltToolBinding,
   PrebuiltToolDescriptor,
+  SchemaResponse,
   SourceItem,
-  TableSchema,
+  SourcePolicy,
   Tenant,
   ToolItem,
   TypeDescriptor,
@@ -166,6 +168,14 @@ export const api = {
       tools: TypeDescriptor[];
       prebuiltTools?: Record<string, PrebuiltToolDescriptor[]>;
     }>("/meta/schemas"),
+  getCatalog: (params?: { q?: string; category?: string; capability?: string }) => {
+    const search = new URLSearchParams();
+    if (params?.q) search.set("q", params.q);
+    if (params?.category) search.set("category", params.category);
+    if (params?.capability) search.set("capability", params.capability);
+    const query = search.toString();
+    return request<CatalogResponse>(`/catalog${query ? `?${query}` : ""}`);
+  },
 
   listSources: (workspace: string) =>
     request<{ items: SourceItem[] }>(`/workspaces/${workspace}/sources`).then((r) => r.items),
@@ -182,7 +192,15 @@ export const api = {
   upsertSource: (
     workspace: string,
     version: string,
-    body: { name: string; type: string; config: Record<string, unknown>; enabled?: boolean },
+    body: {
+      name: string;
+      type: string;
+      productId?: string;
+      config: Record<string, unknown>;
+      policy?: SourcePolicy;
+      enabled?: boolean;
+      migrateLegacyJdbc?: boolean;
+    },
   ) =>
     request<SourceItem>(`/workspaces/${workspace}/sources`, {
       method: "POST",
@@ -194,9 +212,7 @@ export const api = {
       method: "DELETE",
     }),
   getSourceSchema: (workspace: string, name: string) =>
-    request<{ source: string; supported: boolean; tables: TableSchema[] }>(
-      `/workspaces/${workspace}/sources/${encodeURIComponent(name)}/schema`,
-    ),
+    request<SchemaResponse>(`/workspaces/${workspace}/sources/${encodeURIComponent(name)}/schema`),
 
   listTools: (workspace: string) => request<{ items: ToolItem[] }>(`/workspaces/${workspace}/tools`).then((r) => r.items),
   upsertTool: (

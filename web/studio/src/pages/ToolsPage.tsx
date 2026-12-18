@@ -88,6 +88,17 @@ const DIALECT_HINTS: Record<string, string> = {
   get mssql() { return msg("占位符使用 @p1, @p2 或 @param_name。"); },
 };
 
+// Product protocol adaptation: products reusing MySQL/PostgreSQL protocol use
+// that protocol's placeholder syntax without special-casing the page per product.
+const SQL_DIALECTS: Record<string, string> = {
+  mysql: "mysql", mariadb: "mysql", starrocks: "mysql", doris: "mysql", tidb: "mysql", oceanbase: "mysql", singlestore: "mysql", mindsdb: "mysql",
+  postgres: "postgres", cockroachdb: "postgres", yugabytedb: "postgres",
+  sqlite: "sqlite", clickhouse: "clickhouse", mssql: "mssql", jdbc: "mysql",
+};
+function sqlDialectFor(sourceType: string) {
+  return SQL_DIALECTS[sourceType] ?? sourceType;
+}
+
 function defaults(mode?: TypeDescriptor) {
   const values: Record<string, unknown> = {};
   for (const field of mode?.fields ?? []) {
@@ -103,6 +114,21 @@ function sample(type: string) {
   if (type.endsWith("-cypher")) return "RETURN 1 AS ok";
   if (type.endsWith("-esql")) return "ROW ok = 1";
   return "";
+}
+
+// Must stay aligned with catalog.OperationForToolType on the server.
+function toolOperation(type: string) {
+  if (type === "redis" || type === "valkey" || type === "http") return "operate";
+  if (type.startsWith("mongodb-")) {
+    return ["mongodb-find", "mongodb-find-one", "mongodb-aggregate"].includes(type) ? "query" : "operate";
+  }
+  if (type.includes("execute")) return "execute";
+  return "query";
+}
+
+function modesForSource(modeList: TypeDescriptor[], sourceType: string, source?: { effectiveOperations?: string[] }) {
+  const allowed = source?.effectiveOperations;
+  return modeList.filter((m) => m.sourceType === sourceType && (!allowed || allowed.includes(toolOperation(m.type))));
 }
 
 function toolParamTotal(tool: ToolItem) {
@@ -471,7 +497,7 @@ function ToolStudioEditor({
   const selectedSource = sources.find((s) => s.name === sourceName);
   const sourceType = selectedSource?.type ?? "";
   const allToolModes = schemas?.tools ?? [];
-  const matchingModes = allToolModes.filter((m) => m.sourceType === sourceType);
+  const matchingModes = modesForSource(allToolModes, sourceType, selectedSource);
   const activeMode = allToolModes.find((m) => m.type === toolType);
   const fields = activeMode?.fields ?? [];
   const acceptsParams = fields.some((f) => f.name === "parameters");
@@ -502,20 +528,21 @@ function ToolStudioEditor({
       : JSON.stringify(options.commands ?? [], null, 2)
     : statement;
   const sqlMode = lang === "sql" && code;
+  const dialect = sqlDialectFor(sourceType);
   const linkable =
     sqlMode &&
     acceptsParams &&
     !dynamic &&
-    ["sqlite", "postgres", "mysql", "mssql"].includes(sourceType);
+    Object.prototype.hasOwnProperty.call(SQL_DIALECTS, sourceType);
   const parsed = useMemo(
-    () => bindings(linkable ? statement : "", sourceType),
-    [linkable, statement, sourceType, locale],
+    () => bindings(linkable ? statement : "", dialect),
+    [linkable, statement, dialect, locale],
   );
   const needsConversion = linkable && parsed.converted !== statement;
   const bound = (slot: Binding) =>
     slot.named ? params.find((p) => p.name === slot.name) : params[slot.index - 1];
   const missing = parsed.items.filter((b) => !bound(b)?.name.trim());
-  const sqlHint = DIALECT_HINTS[sourceType];
+  const sqlHint = DIALECT_HINTS[sourceType] ?? DIALECT_HINTS[dialect];
 
   function replaceSql(next: string) {
     if (next === statement) return;
@@ -678,7 +705,7 @@ function ToolStudioEditor({
     if (needsConversion) {
       const converted = bindings(
         statement,
-        sourceType,
+        dialect,
         next.map((p) => p.name),
       );
       replaceSql(converted.converted);
@@ -718,7 +745,7 @@ function ToolStudioEditor({
     const first = initialDraft
       ? sources.find((s) => s.name === initialDraft.sourceName)
       : sources[0];
-    const mode = first && schemas.tools.find((m) => m.sourceType === first.type);
+    const mode = first ? modesForSource(schemas.tools, first.type, first)[0] : undefined;
     if (!first || !mode) return;
     if (!draft.dirty && !initialDraft?.sql) draft.replace();
     setSourceName(first.name);
@@ -1026,8 +1053,9 @@ function ToolStudioEditor({
                     value={sourceName}
                     disabled={debugMut.isPending || saveMut.isPending}
                     onValueChange={(value) => {
-                      const type = sources.find((s) => s.name === value)?.type;
-                      const mode = allToolModes.find((m) => m.sourceType === type);
+                      const nextSource = sources.find((s) => s.name === value);
+                      const type = nextSource?.type;
+                      const mode = nextSource ? modesForSource(allToolModes, nextSource.type, nextSource)[0] : undefined;
                       setSourceName(value);
                       if (mode && activeMode?.sourceType !== type) {
                         switchMode(mode);
