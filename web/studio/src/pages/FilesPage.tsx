@@ -319,7 +319,7 @@ export function FilesPage({ tenant, item, done, dark }: FilesPageProps) {
             </p>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="resource-grid">
             <div className="space-y-1.5">
               <Label htmlFor="file-name" className="text-xs">
                 {msg("资源名")}
@@ -411,7 +411,7 @@ export function FilesPage({ tenant, item, done, dark }: FilesPageProps) {
               {html.trim() ? (
                 <iframe
                   ref={previewFrame}
-                  className="h-[480px] w-full bg-white"
+                  className="h-[clamp(480px,52dvh,920px)] w-full bg-white"
                   title={msg("文件预览")}
                   sandbox="allow-scripts"
                   srcDoc={html}

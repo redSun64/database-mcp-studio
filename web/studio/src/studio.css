@@ -95,9 +95,11 @@ html:root.dark {
 [data-slot="sidebar-menu-button"][data-active="true"] { background:var(--secondary); color:var(--secondary-foreground); font-weight:600; }
 [data-slot="sidebar-inset"] > header { position:sticky; top:0; z-index:15; background:var(--card); }
 html:root:not(.dark) [data-slot="sidebar-inset"] { background:#f6f8fc; }
-.workspace { padding:24px clamp(22px,2.4vw,40px); width:100%; max-width:1400px; margin-inline:auto; container-type:inline-size; }
-.workspace:where([data-page="overview"], [data-page="ai-guide"], [data-page="yaml"]) {
-  max-width: none;
+.workspace {
+  width: 100%;
+  min-width: 0;
+  container-type: inline-size;
+  padding-block: 24px;
   padding-inline: clamp(24px, 3vw, 120px);
 }
 .agent-layout { display: grid; gap: 1.25rem; grid-template-columns: minmax(0, 1fr); }
@@ -261,7 +263,30 @@ html:root:not(.dark) [data-slot="sidebar-inset"] { background:#f6f8fc; }
 .directory-tools .list-facet { max-width:min(48%,220px); }
 .state.inactive::before { background:var(--muted-foreground); }
 .state.failed::before { background:var(--destructive); }
-.source-layout { max-width:800px; margin-inline:auto; }
+.resource-grid {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 32rem), 1fr));
+}
+.source-layout { display: grid; gap: 1.25rem; grid-template-columns: minmax(0, 1fr); align-items: start; }
+@container (min-width: 1050px) {
+  .source-layout:has(.source-policy) { grid-template-columns: minmax(0, 1.6fr) minmax(360px, 1fr); }
+  .source-layout > :not(.source-fields, .source-policy) { grid-column: 1 / -1; }
+  .settings-content { display: grid; gap: 1.5rem; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); align-items: start; }
+  .settings-content > :first-child { grid-row: span 3; }
+}
+@container (min-width: 1150px) {
+  .source-list > [data-slot="card"]:only-child .source-facts {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .source-list > [data-slot="card"]:only-child .source-facts.is-file {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
+  }
+  .source-list > [data-slot="card"]:only-child .source-facts [title] {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
 .source-layout .connection-pair { display:grid; gap:14px; }
 @container (min-width: 560px) {
   .source-layout .connection-pair { grid-template-columns:repeat(2,minmax(0,1fr)); }

@@ -55,7 +55,7 @@ export function LogsPage({ tenant }: { tenant: string }) {
             <h2 className="text-sm font-semibold">{msg("高频调用分布")}</h2>
             <p className="text-xs text-muted-foreground">{msg("识别高频工具与核心操作负载")}</p>
           </div>
-          <div className="h-48 w-full text-xs">
+          <div className="h-[clamp(12rem,22dvh,26rem)] w-full text-xs">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={toolStats} margin={{ top: 8, right: 12, left: -18, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
@@ -72,7 +72,7 @@ export function LogsPage({ tenant }: { tenant: string }) {
             <h2 className="text-sm font-semibold">{msg("平均耗时对比 (ms)")}</h2>
             <p className="text-xs text-muted-foreground">{msg("基于审计耗时聚合统计")}</p>
           </div>
-          <div className="h-48 w-full text-xs">
+          <div className="h-[clamp(12rem,22dvh,26rem)] w-full text-xs">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={toolStats} margin={{ top: 8, right: 12, left: -18, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />

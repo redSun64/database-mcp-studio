@@ -325,12 +325,12 @@ export function ConnectionsPage({ tenant, item, onCreateTool, onClose }: Connect
   }
 
   return (
-    <div className="source-layout space-y-5">
+    <div className="source-layout">
       <div className="page-heading"><h1>{editingName || msg("新建数据源")} {draft.dirty && <small>{msg("未保存")}</small>}</h1>
         {editingName && <Button disabled={draft.dirty} onClick={() => onCreateTool(editingName)}><Wrench/>{msg("创建自定义工具")}</Button>}
       </div>
       {catalog.isError && <Alert variant="destructive">{msg("数据源类型读取失败")} <Button onClick={() => catalog.refetch()}>{msg("重试")}</Button></Alert>}
-      <Card>
+      <Card className="source-fields">
         <CardHeader>
           <CardTitle className="flex flex-wrap items-center gap-2"><SourceIcon type={type} />{descriptor?.label ?? type} {msg("连接配置")}
             {descriptor && <Badge variant="outline" className="text-2xs font-normal">{descriptor.driver}</Badge>}
@@ -413,7 +413,7 @@ export function ConnectionsPage({ tenant, item, onCreateTool, onClose }: Connect
           </div>
         </fieldset></CardContent>
       </Card>
-      {descriptor && !unavailable && !migrationRequired && <Card>
+      {descriptor && !unavailable && !migrationRequired && <Card className="source-policy">
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><ShieldCheck className="size-4" />{msg("操作策略")}</CardTitle>
           <CardDescription>{msg("打开开关允许此连接执行对应操作。调用者和数据库账号也需要相应权限。")}</CardDescription>

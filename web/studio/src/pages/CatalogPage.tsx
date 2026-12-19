@@ -128,7 +128,7 @@ export function CatalogPage({
       )}
       {kind === "connections" ? (
         rows.length ? (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="resource-grid source-list">
             {rows.map(raw => {
               const src = raw as typeof config.connections[number];
               const related = linked(config, "connections", src.name);
@@ -150,7 +150,6 @@ export function CatalogPage({
                               {src.name}
                             </button>
                             <Badge variant="secondary" className="text-3xs">{src.productId ?? src.type}</Badge>
-                            {src.capabilities?.slice(0, 3).map((cap) => <Badge key={cap} variant="outline" className="text-3xs font-normal">{cap}</Badge>)}
                             {status && <Badge variant="outline" className="text-3xs text-amber-600 dark:text-amber-400">{msg(status)}</Badge>}
                           </div>
                           <div className="mt-0.5 text-xs text-muted-foreground">
@@ -197,22 +196,22 @@ export function CatalogPage({
                       </Badge>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2.5 rounded-lg bg-muted/50 p-3 text-xs">
-                      <div className="min-w-0">
+                    <div className={"source-facts grid grid-cols-2 gap-2.5 rounded-lg bg-muted/50 p-3 text-xs" + (src.type === "sqlite" ? " is-file" : "")}>
+                      {src.type !== "sqlite" && <div className="min-w-0">
                         <div className="text-2xs text-muted-foreground">{msg("主机 / 地址")}</div>
                         <div className="mt-0.5 truncate text-2xs">{hostStr}</div>
-                      </div>
+                      </div>}
                       <div className="min-w-0">
                         <div className="text-2xs text-muted-foreground">{msg("数据库 / 文件")}</div>
                         <div className="mt-0.5 truncate text-2xs" title={dbStr}>{dbStr}</div>
                       </div>
-                      <div className="min-w-0">
+                      {src.type !== "sqlite" && <div className="min-w-0">
                         <div className="text-2xs text-muted-foreground">{msg("账号")}</div>
                         <div className="mt-0.5 truncate text-2xs">{userStr}</div>
-                      </div>
+                      </div>}
                       <div className="min-w-0">
                         <div className="text-2xs text-muted-foreground">{msg("关联工具")}</div>
-                        <div className="mt-0.5 text-2xs">{related.length} Tools</div>
+                        <div className="mt-0.5 text-2xs">{related.length}</div>
                       </div>
                     </div>
                     {ping?.ok === false && ping.error && (

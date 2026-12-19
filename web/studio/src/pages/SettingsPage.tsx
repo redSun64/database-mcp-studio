@@ -60,7 +60,7 @@ export function SettingsPage({ tenant }: { tenant: string }) {
   };
 
   return (
-    <div className="max-w-4xl space-y-5">
+    <div className="space-y-5">
       <div className="page-heading">
         <div>
           <h1>{msg("设置")}</h1>
@@ -80,7 +80,7 @@ export function SettingsPage({ tenant }: { tenant: string }) {
             {msg("每个 Key 仅属于当前工作空间，可调用受限 REST API 读取 Schema、预览和保存草稿；不能发布、删除或修改数据源凭据。")}
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="settings-content space-y-4">
           <div className="space-y-3 rounded-lg border p-3">
             <div className="flex flex-wrap items-end gap-2">
               <div className="min-w-[180px] flex-1 space-y-1.5">
