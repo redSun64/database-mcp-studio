@@ -175,7 +175,7 @@ func readBundle(w http.ResponseWriter, r *http.Request, e *config.Edit) error {
 			return err
 		}
 		defer f.Close()
-		if !strings.HasSuffix(header.Filename, ".zip") {
+		if !strings.HasSuffix(strings.ToLower(header.Filename), ".zip") {
 			if err := add(header.Filename, f); err != nil {
 				return err
 			}
@@ -202,6 +202,12 @@ func readBundle(w http.ResponseWriter, r *http.Request, e *config.Edit) error {
 				return err
 			}
 		}
+	}
+	if edited := r.MultipartForm.Value["editedYaml"]; len(edited) > 0 {
+		if len(edited) != 1 || strings.TrimSpace(edited[0]) == "" || len(edited[0]) > 16<<20 {
+			return errors.New("invalid edited YAML")
+		}
+		e.YAML = edited[0]
 	}
 	var err error
 	e.Files, err = config.ResolveFiles(e.YAML, files)

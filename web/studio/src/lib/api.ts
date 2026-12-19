@@ -144,6 +144,8 @@ export const api = {
     }),
 
   draft: (workspace: string) => request<{ revision: string; yaml: string }>(`/workspaces/${workspace}/draft`),
+  unpackDraft: (workspace: string, body: FormData) =>
+    request<{ yaml: string }>(`/workspaces/${workspace}/draft/unpack`, { method: "POST", body }),
   editDraft: (workspace: string, body: FormData, preview: boolean) =>
     request<{ revision: string; changes: { action: string; kind: string; name: string }[] }>(
       `/workspaces/${workspace}/draft?preview=${preview}`,

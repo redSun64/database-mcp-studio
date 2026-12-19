@@ -1,7 +1,8 @@
 import { msg, locale } from "@/lib/i18n";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Eye, History, Rocket, RotateCcw } from "lucide-react";
+import { downloadWorkspace } from "@/lib/archive";
+import { Download, Eye, History, Rocket, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
@@ -141,6 +142,11 @@ export function DeploymentsPage({ tenant, onPublish, publishing, changes }: {
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-1.5">
+                        {dep.status === "published" && (
+                          <Button size="sm" variant="ghost" onClick={() => void downloadWorkspace(tenant, dep.version).catch(err => toast.error(err.message))}>
+                            <Download />{msg("导出 ZIP")}
+                          </Button>
+                        )}
                         <Button
                           size="sm"
                           variant="ghost"

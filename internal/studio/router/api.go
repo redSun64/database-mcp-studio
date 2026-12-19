@@ -147,6 +147,8 @@ func (h *APIHandler) registerWorkspaceResources(r chi.Router) {
 	r.Post("/publish", h.publishTenant)
 	r.Post("/rollback", h.rollbackTenant)
 	r.Get("/deployments", h.listDeployments)
+	r.With(requireAdmin).Get("/deployments/{version}/archive", h.deploymentArchive)
+	r.With(requireAdmin).Post("/draft/unpack", h.unpackDraft)
 	r.Get("/export-yaml", h.exportYAML)
 	r.Post("/import-yaml", h.importYAML)
 	r.Get("/audit-logs", h.listAuditLogs)

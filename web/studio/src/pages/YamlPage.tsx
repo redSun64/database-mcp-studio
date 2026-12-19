@@ -1,3 +1,4 @@
+import { downloadWorkspace } from "@/lib/archive";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, Download, RefreshCw, Upload } from "lucide-react";
@@ -46,25 +47,30 @@ function DraftEditor({
   reload,
 }: Props & { initial: Source; reload: () => Promise<Source> }) {
   const [base, setBase] = useState(initial);
-  const [text, setText] = useState(initial.yaml);
+  const [text, setText] = useState(initial.yaml ?? "");
   const [files, setFiles] = useState<File[]>([]);
   const qc = useQueryClient();
   const ask = useConfirm();
   const draft = useDraft(JSON.stringify([text, files.map((f) => f.name)]));
-  const archive = files.some((f) => f.name.endsWith(".zip"));
+  const [reading, setReading] = useState(false);
+  const [mode, setMode] = useState("replace");
+  const releases = useQuery({ queryKey: ["deployments", tenant], queryFn: () => api.listDeployments(tenant) });
+  const live = releases.data?.find(d => d.status === "published");
+  const archive = files.some((f) => f.name.toLowerCase().endsWith(".zip"));
 
   async function refresh() {
     const latest = await reload();
+    setMode("replace");
     setBase(latest);
-    setText(latest.yaml);
+    setText(latest.yaml ?? "");
     setFiles([]);
-    draft.saved(JSON.stringify([latest.yaml, []]));
+    draft.saved(JSON.stringify([latest.yaml ?? "", []]));
   }
   const review = useMutation({
     mutationFn: async (save: boolean) => {
       const form = new FormData();
-      form.set("yaml", archive ? "" : text);
-      form.set("mode", "replace");
+      form.set(archive ? "editedYaml" : "yaml", text);
+      form.set("mode", mode);
       form.set("baseRevision", base.revision);
       files.forEach((file) => form.append("files", file));
       const result = await api.editDraft(tenant, form, true);
@@ -74,7 +80,7 @@ function DraftEditor({
         if (
           await ask({
             title: removed.length ? msg("确认删除并保存草稿？") : msg("保存这些变更？"),
-            description: summary,
+            description: tenant + " · " + summary,
             action: msg("保存草稿"),
           })
         ) {
@@ -90,14 +96,14 @@ function DraftEditor({
     },
     onError: (err: Error) => toast.error(msg("操作失败：{0}", err.message)),
   });
-  const busy = review.isPending;
+  const busy = reading || review.isPending;
   const attach = async (items: File[]) => {
     if (!items.length) return;
     const yaml = items.filter((f) => /\.ya?ml$/i.test(f.name));
-    if (yaml.length > 1 || (items.some((f) => f.name.endsWith(".zip")) && items.length !== 1))
+    if (yaml.length > 1 || (items.some((f) => f.name.toLowerCase().endsWith(".zip")) && items.length !== 1))
       throw Error(msg("请选择一份 YAML 和配套 HTML，或一个 ZIP"));
     if (
-      (archive || yaml.length || items.some((f) => f.name.endsWith(".zip"))) &&
+      (archive || yaml.length || items.some((f) => f.name.toLowerCase().endsWith(".zip"))) &&
       draft.dirty &&
       !(await ask({
         title: msg("放弃未保存的修改？"),
@@ -106,21 +112,20 @@ function DraftEditor({
       }))
     )
       return;
-    if (yaml.length) setText(await yaml[0].text());
+    const zip = items.find(f => f.name.toLowerCase().endsWith(".zip"));
+    if (zip) {
+      const form = new FormData();
+      form.append("files", zip);
+      setText((await api.unpackDraft(tenant, form)).yaml);
+    } else if (yaml.length) {
+      setText(await yaml[0].text());
+    } else if (archive) {
+      setText(base.yaml);
+    }
+    setMode("merge");
     setFiles(items.filter((f) => !yaml.includes(f)));
     review.reset();
   };
-  async function download() {
-    const res = await fetch(`/api/v1/workspaces/${tenant}/draft?archive=true`, {
-      credentials: "same-origin",
-    });
-    if (!res.ok) throw Error((await res.json()).error);
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(await res.blob());
-    a.download = tenant + ".zip";
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  }
   function downloadYaml() {
     const url = URL.createObjectURL(new Blob([text], { type: "text/yaml;charset=utf-8" }));
     const a = document.createElement("a");
@@ -134,10 +139,15 @@ function DraftEditor({
     <section className="space-y-4">
       <div className="page-heading">
         <h1>
-          {msg("YAML 配置")}
+          {msg("配置迁移")} · {tenant}
           {draft.dirty && <small>{msg("未保存")}</small>}
         </h1>
-        <div className="flex flex-wrap gap-2">
+      </div>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card className="gap-3 p-5">
+          <h2 className="flex items-center gap-2"><Upload className="size-4 text-primary" />{msg("导入工作空间配置")}</h2>
+          <p className="text-sm text-muted-foreground">{msg("选择 ZIP 或 YAML 与配套 HTML，预览后保存到当前草稿。发布后才会上线。")}</p>
+          <div className="mt-auto flex flex-wrap gap-2">
           <Input
             id="import-files"
             type="file"
@@ -146,7 +156,8 @@ function DraftEditor({
             className="hidden"
             disabled={busy}
             onChange={(e) => {
-              void attach(Array.from(e.target.files ?? [])).catch(fail);
+              setReading(true);
+              void attach(Array.from(e.target.files ?? [])).catch(fail).finally(() => setReading(false));
               e.target.value = "";
             }}
           />
@@ -156,24 +167,33 @@ function DraftEditor({
             onClick={() => document.getElementById("import-files")?.click()}
           >
             <Upload />
-            {msg("导入")}
+            {msg("选择文件")}
           </Button>
-          {!archive && (
-            <>
-              <Button variant="outline" disabled={busy} onClick={() => copyText(text)}>
-                <Copy />
-                {msg("复制 YAML")}
-              </Button>
-              <Button variant="outline" disabled={busy} onClick={downloadYaml}>
-                <Download />
-                {msg("导出 YAML")}
-              </Button>
-            </>
-          )}
-          <Button variant="outline" disabled={busy || draft.dirty} onClick={() => void download().catch(fail)}>
-            <Download />
-            ZIP
-          </Button>
+          </div>
+        </Card>
+        <Card className="gap-3 p-5">
+          <h2 className="flex items-center gap-2"><Download className="size-4 text-primary" />{msg("导出工作空间 ZIP")}</h2>
+          <p className="text-sm text-muted-foreground">{msg("包含已启用的数据源、工具、MCP-App 文件和端点工具列表。凭据脱敏，目标环境需核对连接和授权。")}</p>
+          <div className="mt-auto flex flex-wrap gap-2">
+            <Button variant="outline" disabled={busy || draft.dirty} onClick={() => void downloadWorkspace(tenant).catch(fail)}>
+              <Download />{msg("已保存草稿")}
+            </Button>
+            <Button variant="outline" disabled={!live} onClick={() => live && void downloadWorkspace(tenant, live.version).catch(fail)}>
+              <Download />{live ? msg("已发布") + " v" + live.version : msg("尚未发布版本")}
+            </Button>
+          </div>
+        </Card>
+      </div>
+      <div className="page-heading">
+        <h2>{msg("YAML 配置")}</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <select className="rounded-md border bg-background px-2 py-1.5 text-sm" aria-label={msg("保存方式")} disabled={busy} value={mode}
+            onChange={e => { setMode(e.target.value); review.reset(); }}>
+            <option value="merge">{msg("合并 · 保留未列出的配置")}</option>
+            <option value="replace">{msg("替换 · 删除未列出的配置")}</option>
+          </select>
+          <Button variant="ghost" disabled={busy} onClick={() => copyText(text)}><Copy />{msg("复制 YAML")}</Button>
+          <Button variant="ghost" disabled={busy} onClick={downloadYaml}><Download />{msg("导出 YAML")}</Button>
           <Button variant="outline" disabled={busy} onClick={() => review.mutate(false)}>
             <Check />
             {msg("校验")}
@@ -190,7 +210,7 @@ function DraftEditor({
           </Label>
           {review.data && (
             <Badge variant="secondary" className="text-2xs text-emerald-700 dark:text-emerald-300">
-              ✓ Schema Valid
+              ✓ {msg("校验通过")}
             </Badge>
           )}
           <span className="hidden text-xs text-muted-foreground md:inline">
@@ -237,11 +257,10 @@ function DraftEditor({
             </AlertDescription>
           </Alert>
         )}
-        {!archive && (
-          <Editor
+        <Editor
             language="yaml"
             theme={dark ? EDITOR_THEME.dark : EDITOR_THEME.light}
-            height="calc(100dvh - 285px)"
+            height="max(360px, calc(100dvh - 475px))"
             value={text}
             onChange={(v) => {
               setText(v ?? "");
@@ -256,7 +275,6 @@ function DraftEditor({
               lineHeight: 22,
             }}
           />
-        )}
       </Card>
     </section>
   );

@@ -3,20 +3,20 @@ html:root {
   --background: #ffffff;
   --foreground: #202435;
   --card-foreground: var(--foreground);
-  --primary: #4254d2;
+  --primary: #384fd1;
   --primary-foreground: #fff;
   --ring: #7181ee;
   --border: #e1e5ed;
   --input: #d3dce6;
   --muted: #f2f4f8;
   --muted-foreground: #4b586d;
-  --sidebar: #f8f9fc;
+  --sidebar: #fff;
   --sidebar-border: var(--border);
   --sidebar-foreground: #394e66;
   --sidebar-accent: var(--muted);
   --secondary: #e9edff;
   --secondary-foreground: #3446bf;
-  --radius: .48rem;
+  --radius: .55rem;
 }
 html:root.dark {
   color-scheme: dark;
@@ -91,13 +91,14 @@ html:root.dark {
 [data-collapsible="icon"] [data-slot="sidebar-header"] { padding-inline:8px; }
 [data-slot="sidebar-footer"] { border-top:1px solid var(--border); }
 [data-slot="sidebar-header"] [data-slot="sidebar-menu-button"] { background:var(--background); box-shadow:inset 0 0 0 1px var(--border); }
-[data-slot="sidebar-content"] [data-slot="sidebar-menu-button"] { height:38px; gap:12px; padding-inline:12px; }
+[data-slot="sidebar-content"] [data-slot="sidebar-menu-button"] { height:36px; gap:10px; padding-inline:12px; }
 [data-slot="sidebar-menu-button"][data-active="true"] { background:var(--secondary); color:var(--secondary-foreground); font-weight:600; }
 [data-slot="sidebar-inset"] > header { position:sticky; top:0; z-index:15; background:var(--card); }
-.workspace { padding:28px clamp(22px,2.4vw,40px); width:100%; max-width:1400px; margin-inline:auto; container-type:inline-size; }
+html:root:not(.dark) [data-slot="sidebar-inset"] { background:#f6f8fc; }
+.workspace { padding:24px clamp(22px,2.4vw,40px); width:100%; max-width:1400px; margin-inline:auto; container-type:inline-size; }
 .workspace h1 { font-size:var(--text-2xl); font-weight:600; line-height:1.4; margin-bottom:4px; }
 .workspace h2 { font-weight:600; font-size:var(--text-lg); }
-.workspace [data-slot="card"] { min-width:0; border:1px solid var(--border); border-radius:12px; box-shadow:none; --card-spacing:20px; }
+.workspace [data-slot="card"] { min-width:0; border:1px solid var(--border); border-radius:14px; box-shadow:0 2px 5px rgb(22 40 80 / 3%); --card-spacing:20px; }
 .workspace [data-slot="card-title"] { font-weight:600; line-height:1.5; }
 .workspace [data-slot="card-description"] { font-size:var(--text-sm); }
 .workspace [data-slot="label"] { font-size:var(--text-sm); font-weight:500; line-height:1.5; }

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Database, Pencil, Plus, Power, PowerOff, Search, ArrowRight, Layers } from "lucide-react";
+import { Pencil, Plus, Power, PowerOff, Search, ArrowRight, Layers } from "lucide-react";
 import { toast } from "sonner";
 import { api, type AdminUser } from "@/lib/api";
 import { msg } from "@/lib/i18n";
@@ -134,11 +134,9 @@ export function WorkspaceSelectPage({
       <header className="border-b bg-background">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-4">
           <div className="flex items-center gap-2.5">
-            <span className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-              <Database className="size-4" />
-            </span>
+            <img className="size-8" src={new URL("../studio-icon.svg?no-inline", import.meta.url).href} alt="" />
             <div className="leading-tight">
-              <div className="text-sm font-semibold">Database MCP Studio</div>
+              <div className="text-sm font-semibold">DataBridge MCP Studio</div>
               <div className="text-2xs text-muted-foreground">{msg("工作空间选择")}</div>
             </div>
           </div>

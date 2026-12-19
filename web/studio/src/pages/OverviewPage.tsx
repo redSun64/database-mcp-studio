@@ -77,22 +77,12 @@ export function OverviewPage({ tenant, space, go }: { tenant: string; space: Wor
 
   return (
     <div className="space-y-5">
-      {/* Welcome / status banner */}
-      <div className="flex flex-col justify-between gap-4 rounded-xl border bg-card p-5 sm:flex-row sm:items-center">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-              <span className="size-1.5 rounded-full bg-emerald-500" />
-              {space.error ? msg("同步异常") : msg("Control Plane 运行正常")}
-            </span>
-            <span className="text-xs text-muted-foreground">
-              {live ? msg("工作区版本 v{0}", live.version) : msg("尚未发布版本")}
-              {pendingChanges > 0 ? ` · ${msg("{0} 项待发布变更", pendingChanges)}` : ""}
-            </span>
-          </div>
-          <h1 className="mt-2 text-lg font-semibold tracking-tight">{msg("Database MCP Studio 可视化控制面")}</h1>
-          <p className="mt-0.5 text-xs leading-5 text-muted-foreground">
-            {msg("统一编排数据源、参数化 SQL 工具元数据与 MCP App 资源，支持零停机热发布标准 MCP 端点。")}
+      <div className="page-heading">
+        <div>
+          <h1>{msg("工作空间总览")}</h1>
+          <p className="text-sm text-muted-foreground">
+            {tenant} · {space.error ? msg("同步异常") : live ? msg("工作区版本 v{0}", live.version) : msg("尚未发布版本")}
+            {pendingChanges > 0 && " · " + msg("{0} 项待发布变更", pendingChanges)}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -132,7 +122,7 @@ export function OverviewPage({ tenant, space, go }: { tenant: string; space: Wor
         </Card>
         <Card className="gap-2 p-4">
           <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
-            <span>{msg("纳管 Tools 元数据")}</span>
+            <span>{msg("工具总数")}</span>
             <Wrench className="size-4 text-blue-500" />
           </div>
           <div className="flex items-baseline gap-2">
@@ -140,18 +130,18 @@ export function OverviewPage({ tenant, space, go }: { tenant: string; space: Wor
             <span className="text-xs font-medium text-primary">{msg("{0} 个数据源", connections.length)}</span>
           </div>
           <div className="text-2xs text-muted-foreground">
-            {msg("覆盖 {0} 个 MCP-App 资源 · 均已校验配置", space.config.apps.length)}
+            {msg("{0} 个 MCP-App 资源", space.config.apps.length)}
           </div>
         </Card>
         <Card className="gap-2 p-4">
           <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
-            <span>{msg("数据源连接池健康")}</span>
+            <span>{msg("已配置并启用的数据源")}</span>
             <Database className="size-4 text-amber-500" />
           </div>
           <div className="flex items-baseline gap-2">
             <span className="text-2xl font-bold tracking-tight tabular-nums">{healthySources}/{connections.length}</span>
             <span className={"text-xs font-medium " + (incompleteSources ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400")}>
-              {incompleteSources ? msg("{0} 个待补全", incompleteSources) : msg("全部健康")}
+              {incompleteSources ? msg("{0} 个待补全", incompleteSources) : msg("配置完整")}
             </span>
           </div>
           <div className="text-2xs text-muted-foreground">
@@ -166,11 +156,11 @@ export function OverviewPage({ tenant, space, go }: { tenant: string; space: Wor
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold">
-                MCP <code className="font-mono text-primary">tools/call</code> {msg("调用量趋势 (近 24 小时)")}
+                {msg("调用量趋势 (近 24 小时)")}
               </h2>
               <p className="text-xs text-muted-foreground">{msg("按端点统计最近 24 小时调用量")}</p>
             </div>
-            <Badge variant="secondary" className="text-2xs font-normal">{msg("审计日志")}</Badge>
+
           </div>
           {recentCalls.length > 0 ? (
             <div className="h-64 w-full text-xs">
@@ -191,7 +181,7 @@ export function OverviewPage({ tenant, space, go }: { tenant: string; space: Wor
                       name={slug}
                       stroke={colors[index % colors.length]}
                       strokeWidth={2}
-                      dot={{ r: 2 }}
+                      dot={false}
                       activeDot={{ r: 4 }}
                     />
                   ))}

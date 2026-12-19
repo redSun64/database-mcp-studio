@@ -9,7 +9,7 @@ import { toast } from "sonner";
 import { DynamicForm, formConfig } from "@/components/DynamicForm";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
 import { useConfirm } from "@/components/ConfirmProvider";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -63,12 +63,16 @@ function defaultsForProduct(product?: CatalogProduct): Record<string, unknown> {
   return config;
 }
 
-function normalizePolicy(policy?: SourcePolicy) {
-  return {
-    readOnly: policy?.readOnly ?? false,
-    allowedOperations: policy?.allowedOperations ?? [],
-    deniedOperations: policy?.deniedOperations ?? [],
-  };
+function normalizePolicy(policy?: SourcePolicy): SourcePolicy {
+  // A nonempty legacy allow list implicitly denies every unlisted operation.
+  const allowed = policy?.allowedOperations ?? [];
+  const denied = new Set(policy?.deniedOperations);
+  if (allowed.length) {
+    for (const op of operations) {
+      if (!allowed.includes(op)) denied.add(op);
+    }
+  }
+  return { readOnly: policy?.readOnly ?? false, allowedOperations: [], deniedOperations: [...denied] };
 }
 
 function SchemaBrowser({ tenant, sourceName }: { tenant: string; sourceName: string }) {
@@ -284,11 +288,12 @@ export function ConnectionsPage({ tenant, item, onCreateTool, onClose }: Connect
     onError: (err: Error) => setTestResult({ ok: false, msg: err.message }),
   });
 
-  const togglePolicyOp = (field: "allowedOperations" | "deniedOperations", op: CatalogCapability) => {
-    setPolicy((prev) => {
-      const current = prev[field] ?? [];
-      const next = current.includes(op) ? current.filter((v) => v !== op) : [...current, op];
-      return { ...prev, [field]: next };
+  const setOperation = (op: CatalogCapability, enabled: boolean) => {
+    setPolicy(prev => {
+      const denied = new Set(prev.deniedOperations);
+      if (enabled) denied.delete(op);
+      else denied.add(op);
+      return { ...prev, deniedOperations: [...denied] };
     });
     setTestResult(null);
   };
@@ -333,9 +338,6 @@ export function ConnectionsPage({ tenant, item, onCreateTool, onClose }: Connect
               onClick={() => { setPickerSelection(type); setChoosing(true); }}>{msg("更换类型")}</Button>}
           </CardTitle>
           <CardDescription>{descriptor?.description || msg("建议使用只读账号，保存前先测试连接。")}</CardDescription>
-          {!migrationRequired && descriptor && <div className="flex flex-wrap gap-1.5 pt-1">
-            {descriptor.capabilities.map((cap) => <Badge key={cap} variant="secondary" className="text-2xs font-normal">{capabilityLabelText(cap)}</Badge>)}
-          </div>}
         </CardHeader>
         <CardContent><fieldset className="space-y-4" disabled={testMut.isPending || saveMut.isPending}>
           {descriptor && !descriptor.installed && <Alert variant="destructive">
@@ -414,54 +416,36 @@ export function ConnectionsPage({ tenant, item, onCreateTool, onClose }: Connect
       {descriptor && !unavailable && !migrationRequired && <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><ShieldCheck className="size-4" />{msg("操作策略")}</CardTitle>
-          <CardDescription>{msg("设置 Studio 可以通过此连接执行哪些操作。允许项留空时默认开放驱动支持的操作，勾选后只开放所选项。禁止项优先，数据库账号权限仍然生效。")}</CardDescription>
+          <CardDescription>{msg("打开开关允许此连接执行对应操作。调用者和数据库账号也需要相应权限。")}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <label className="flex items-start gap-2.5 text-sm">
-            <Checkbox checked={!!policy.readOnly} onCheckedChange={(v) => setPolicy((prev) => ({ ...prev, readOnly: v === true }))} />
-            <span>
-              <span className="font-medium">{msg("只读数据源")}</span>
+          <label className="flex items-center justify-between gap-4 rounded-lg bg-muted/50 p-3">
+            <span className="space-y-1">
+              <span className="block text-sm font-medium">{msg("只读数据源")}</span>
               <span className="block text-xs text-muted-foreground">{msg("仅允许连接测试、结构浏览与可证明只读的查询；禁止自由 SQL 和非 SQL 操作。")}</span>
             </span>
+            <Switch checked={policy.readOnly} onCheckedChange={readOnly => {
+              setPolicy(prev => ({ ...prev, readOnly }));
+              setTestResult(null);
+            }} />
           </label>
-          <div className="grid gap-3 md:grid-cols-2">
-            <div className="rounded-md border p-3">
-              <div className="mb-2 text-xs font-medium">{msg("仅允许以下操作（可留空）")}</div>
-              <div className="flex flex-wrap gap-3">
-                {operations.map((op) => {
-                  const supported = descriptor.capabilities.includes(op);
-                  const blockedReadOnly = !!policy.readOnly && (op === "execute" || op === "operate");
-                  return <label key={op} className={"flex items-center gap-1.5 text-xs " + ((!supported || blockedReadOnly) ? "opacity-50" : "")}>
-                    <Checkbox
-                      disabled={!supported || blockedReadOnly}
-                      checked={(policy.allowedOperations ?? []).includes(op)}
-                      onCheckedChange={() => togglePolicyOp("allowedOperations", op)}
-                    />
-                    <span>{capabilityLabelText(op)}</span>
-                  </label>;
-                })}
-              </div>
-            </div>
-            <div className="rounded-md border p-3">
-              <div className="mb-2 text-xs font-medium">{msg("禁止的操作")}</div>
-              <div className="flex flex-wrap gap-3">
-                {operations.map((op) => {
-                  const supported = descriptor.capabilities.includes(op);
-                  return <label key={op} className={"flex items-center gap-1.5 text-xs " + (!supported ? "opacity-50" : "")}>
-                    <Checkbox
-                      disabled={!supported}
-                      checked={(policy.deniedOperations ?? []).includes(op)}
-                      onCheckedChange={() => togglePolicyOp("deniedOperations", op)}
-                    />
-                    <span>{capabilityLabelText(op)}</span>
-                  </label>;
-                })}
-              </div>
-            </div>
+          <div className="divide-y rounded-lg border">
+            {operations.filter(op => descriptor.capabilities.includes(op)).map(op => {
+              const locked = policy.readOnly && (op === "execute" || op === "operate");
+              return (
+                <label key={op} className="flex items-center justify-between gap-3 px-3 py-3 text-sm">
+                  <span>{capabilityLabelText(op)}</span>
+                  {locked && <span className="ml-auto text-xs text-muted-foreground">{msg("只读模式下已关闭")}</span>}
+                  <Switch
+                    aria-label={capabilityLabelText(op)}
+                    disabled={locked}
+                    checked={!locked && !policy.deniedOperations?.includes(op)}
+                    onCheckedChange={enabled => setOperation(op, enabled)}
+                  />
+                </label>
+              );
+            })}
           </div>
-          {item?.effectiveOperations && <p className="text-xs text-muted-foreground">
-            {msg("当前生效操作：")}{item.effectiveOperations.length ? item.effectiveOperations.map(capabilityLabelText).join(msg("、")) : msg("无")}
-          </p>}
         </CardContent>
       </Card>}
       {editingName && !migrationRequired && <SchemaBrowser tenant={tenant} sourceName={editingName} />}

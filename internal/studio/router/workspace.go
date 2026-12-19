@@ -9,6 +9,7 @@ import (
 	"github.com/googleapis/mcp-toolbox/internal/studio/config"
 	"github.com/googleapis/mcp-toolbox/internal/studio/store"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -155,4 +156,45 @@ func saveRow[T any](r *http.Request, st *store.Store, id, kind, name string, sav
 		return err
 	})
 	return result, err
+}
+
+func (h *APIHandler) deploymentArchive(w http.ResponseWriter, r *http.Request) {
+	t, ok := h.resolveTenant(w, r)
+	if !ok {
+		return
+	}
+	version, err := strconv.Atoi(chi.URLParam(r, "version"))
+	if err != nil || version < 1 {
+		writeError(w, r, 400, "invalid version")
+		return
+	}
+	dep, err := h.Store.GetDeployment(r.Context(), t.ID, version)
+	if err != nil {
+		writeStoreErr(w, r, err)
+		return
+	}
+	if dep.Status != store.DeploymentStatusPublished {
+		writeError(w, r, 400, "version was not published")
+		return
+	}
+	var snap store.TenantSnapshot
+	if json.Unmarshal([]byte(dep.SnapshotJSON), &snap) != nil || snap.Tenant.ID != t.ID {
+		writeError(w, r, 400, "invalid snapshot")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	serveArchive(w, r, snap)
+}
+
+func (h *APIHandler) unpackDraft(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.resolveTenant(w, r); !ok {
+		return
+	}
+	var edit config.Edit
+	if err := readBundle(w, r, &edit); err != nil {
+		writeError(w, r, 400, err.Error())
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	render.JSON(w, r, object{"yaml": edit.YAML})
 }

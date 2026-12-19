@@ -101,7 +101,7 @@ const PRIMARY_NAV = [
   {
     id: "overview",
     get label() {
-      return msg("总览仪表盘");
+      return msg("工作空间总览");
     },
     icon: LayoutDashboard,
   },
@@ -136,7 +136,7 @@ const PRIMARY_NAV = [
   {
     id: "yaml",
     get label() {
-      return msg("YAML 配置");
+      return msg("配置迁移");
     },
     icon: FileCode2,
   },
@@ -163,7 +163,7 @@ const SYSTEM_NAV = [
   {
     id: "ai-guide",
     get label() {
-      return msg("AI 开发指南");
+      return msg("连接编程助手");
     },
     icon: BookOpen,
   },
@@ -509,7 +509,7 @@ function StudioShell() {
               height="31"
             />
             <span>
-              Database <small>MCP Studio</small>
+              DataBridge <small>MCP Studio</small>
             </span>
           </div>
           <DropdownMenu>
@@ -903,7 +903,7 @@ function StudioShell() {
                     dark={dark}
                   />
                 )}
-                {tab === "ai-guide" && <AiGuidePage tenant={tenantSlug} />}
+                {tab === "ai-guide" && <AiGuidePage key={tenantSlug} tenant={tenantSlug} />}
                 {tab === "logs" && <LogsPage tenant={tenantSlug} />}
                 {tab === "settings" && <SettingsPage key={tenantSlug} tenant={tenantSlug} />}
               </Suspense>

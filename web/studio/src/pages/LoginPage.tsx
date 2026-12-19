@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Database, LockKeyhole, LogIn } from "lucide-react";
+import { LockKeyhole, LogIn } from "lucide-react";
 import { api } from "@/lib/api";
 import { msg } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
@@ -32,11 +32,9 @@ export function LoginPage({ onSuccess }: { onSuccess: () => void }) {
     <main className="flex min-h-screen items-center justify-center bg-muted/30 px-4 py-10">
       <div className="w-full max-w-sm space-y-6">
         <div className="flex flex-col items-center gap-3 text-center">
-          <div className="flex size-11 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm">
-            <Database className="size-5" />
-          </div>
+          <img className="size-11" src={new URL("../studio-icon.svg?no-inline", import.meta.url).href} alt="" />
           <div>
-            <h1 className="text-xl font-semibold tracking-tight">{msg("Database MCP Studio")}</h1>
+            <h1 className="text-xl font-semibold tracking-tight">DataBridge MCP Studio</h1>
             <p className="mt-1 text-xs text-muted-foreground">{msg("超级管理员登录")}</p>
           </div>
         </div>
