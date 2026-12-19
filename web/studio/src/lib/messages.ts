@@ -1,5 +1,15 @@
 // Chinese source messages double as typed keys. Use {0}, {1}, … for dynamic values.
 export const english = {
+  "可安装": "Installable",
+  "安装驱动": "Install driver",
+  "安装中…": "Installing…",
+  "暂不支持": "Unsupported",
+  "已安装": "Installed",
+  "驱动已安装，所有工作空间均可使用。": "Driver installed for all workspaces.",
+  "安装后所有工作空间共享此驱动。": "All workspaces will share this driver.",
+  "从 Maven Central 下载": "Download from Maven Central",
+  "缺少运行配置": "Setup required",
+  "安装失败": "Installation failed",
   "上传单文件 HTML，供工具展示查询结果。": "Upload a self-contained HTML file for tool results.",
   "新建工具": "New tool",
   "运维": "Operations",

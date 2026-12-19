@@ -168,6 +168,9 @@ export const api = {
       tools: TypeDescriptor[];
       prebuiltTools?: Record<string, PrebuiltToolDescriptor[]>;
     }>("/meta/schemas"),
+  installDriver: (id: string) => request<import("@toolbox-studio/shared").CatalogProduct>(
+    "/drivers/" + encodeURIComponent(id) + "/install", { method: "POST" },
+  ),
   getCatalog: (params?: { q?: string; category?: string; capability?: string }) => {
     const search = new URLSearchParams();
     if (params?.q) search.set("q", params.q);

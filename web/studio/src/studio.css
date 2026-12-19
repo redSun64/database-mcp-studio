@@ -427,22 +427,15 @@ html:root.dark {
   border-bottom: 1px solid var(--border);
 }
 .conn-view-toggle { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--muted); }
-.conn-search { min-width: 0; position: relative; flex: 1; display: flex; align-items: center; gap: 0.5rem; }
+.conn-search { order: -1; min-width: 0; position: relative; flex: 1; display: flex; align-items: center; gap: 0.5rem; }
 .conn-search svg { position: absolute; left: 0.65rem; pointer-events: none; }
 .conn-search input { padding-left: 2rem; height: 2rem; font-size: 0.8rem; }
-.conn-picker-body {
-  display: grid;
-  grid-template-columns: clamp(145px, 18%, 190px) minmax(0, 1fr);
-  align-items: start;
-}
-.conn-cats {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 0.85rem 0.6rem 0.85rem 0;
-  border-right: 1px solid var(--border);
-  background: transparent;
-}
+.conn-picker-body { min-width: 0; }
+.conn-cats { display: flex; flex-wrap: wrap; gap: .3rem; padding: .85rem 0 .35rem; }
+.conn-picker-tools { flex-wrap: wrap; }
+.conn-picker-tools .conn-search { flex-basis: min(19rem, 100%); }
+.conn-picker .conn-cat { width: auto; padding: .32rem .55rem; }
+.conn-picker .conn-cat.active { background: color-mix(in srgb, var(--primary) 10%, transparent); color: var(--primary); }
 .conn-cat {
   display: flex;
   align-items: center;
@@ -464,12 +457,12 @@ html:root.dark {
 .conn-cat small { font-size: 0.68rem; opacity: 0.65; font-variant-numeric: tabular-nums; }
 .conn-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));
   gap: 0.65rem;
   align-content: start;
-  padding: 0.9rem 0 0.9rem 1rem;
+  padding: 0.9rem 0;
 }
-.conn-list { display: flex; flex-direction: column; gap: 0.4rem; padding: 0.85rem 0 0.85rem 1rem; }
+.conn-list { display: flex; flex-direction: column; gap: 0.4rem; padding: 0.85rem 0; }
 .conn-card {
   position: relative;
   display: flex;
@@ -490,7 +483,24 @@ html:root.dark {
 .conn-card:hover { border-color: color-mix(in srgb, var(--primary) 55%, var(--border)); background: color-mix(in srgb, var(--primary) 6%, var(--background)); }
 .conn-card:focus-visible { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--primary); }
 .conn-card.selected { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 11%, var(--background)); box-shadow: 0 0 0 1px var(--primary) inset; }
-.conn-grid .conn-card { justify-content: flex-start; }
+.conn-grid .conn-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: 1fr 1fr;
+  gap: .18rem .8rem;
+  padding: .9rem;
+  text-align: left;
+  min-height: 82px;
+}
+.conn-grid .conn-card-icon { grid-row: span 2; }
+.conn-grid .conn-card-name { align-self: end; font-weight: 600; }
+.conn-grid .conn-card-status { align-self: start; }
+.conn-picker .conn-card-status { display: inline-flex; align-items: center; gap: .3rem; padding: 0; }
+.conn-card.offered { border-color: color-mix(in srgb, var(--primary) 35%, var(--border)); }
+.conn-card.offered .conn-card-status { color: var(--primary); font-weight: 600; }
+.conn-card:not(.unavailable, .offered) .conn-card-status::before {
+  content: ""; width: .38rem; height: .38rem; border-radius: 50%; background: #10a37f;
+}
 .conn-card.unavailable { color: var(--foreground); cursor: help; }
 .conn-card.unavailable:hover { border-color: var(--border); background: var(--muted); }
 .conn-card-icon { display: flex; flex: none; }
@@ -545,7 +555,7 @@ html:root.dark {
 .conn-foot-notice { color: var(--destructive); font-size: 0.72rem; }
 
 @container (max-width: 700px) {
-  .conn-picker-body { grid-template-columns: minmax(0, 1fr); }
+  .conn-picker .conn-cats { flex-wrap: nowrap; }
   .conn-cats {
     flex-direction: row;
     gap: 0.35rem;
@@ -557,7 +567,7 @@ html:root.dark {
   }
   .conn-cat { width: auto; white-space: nowrap; flex: 0 0 auto; }
   .conn-cat small { display: none; }
-  .conn-grid { grid-template-columns: repeat(auto-fill, minmax(min(108px, 100%), 1fr)); gap: 0.5rem; padding: 0.75rem 0; }
+  .conn-grid { grid-template-columns: repeat(auto-fill, minmax(min(165px, 100%), 1fr)); gap: 0.5rem; padding: 0.75rem 0; }
   .conn-list { padding: 0.75rem 0; }
   .conn-card { min-height: 88px; }
   .conn-picker-foot { flex-wrap: wrap; }

@@ -80,7 +80,8 @@ func (h *APIHandler) Router() chi.Router {
 			r.Get("/meta/schemas", h.getMetaSchemas)
 			r.Get("/skills/ai-development", h.getAIDevelopmentSkill)
 			r.Get("/meta/management-mcp", h.managementStatus)
-		r.Get("/catalog", h.getCatalog)
+			r.Get("/catalog", h.getCatalog)
+			r.Post("/drivers/{product}/install", h.installDriver)
 			r.Get("/workspaces", h.listWorkspaces)
 			r.Post("/workspaces", h.createWorkspace)
 			r.Get("/tenants", h.listTenants)
@@ -90,7 +91,7 @@ func (h *APIHandler) Router() chi.Router {
 		r.Route("/workspaces/{workspace}", func(r chi.Router) {
 			r.Use(h.workspaceAccessMiddleware("workspace"))
 			r.Get("/", h.getWorkspace)
-		r.Get("/catalog", h.getCatalog)
+			r.Get("/catalog", h.getCatalog)
 			r.With(requireAdmin).Patch("/", h.updateWorkspace)
 			r.With(requireAdmin).Post("/disable", h.disableWorkspace)
 			r.With(requireAdmin).Post("/enable", h.enableWorkspace)
@@ -391,12 +392,12 @@ func (h *APIHandler) upsertSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	render.JSON(w, r, map[string]any{
-		"updatedAt":          saved.UpdatedAt,
-		"id":                 saved.ID,
-		"name":               saved.Name,
-		"type":               saved.Type,
-		"productId":          saved.ProductID,
-		"policy":             catalog.ParsePolicy(policyJSON),
+		"updatedAt":           saved.UpdatedAt,
+		"id":                  saved.ID,
+		"name":                saved.Name,
+		"type":                saved.Type,
+		"productId":           saved.ProductID,
+		"policy":              catalog.ParsePolicy(policyJSON),
 		"capabilities":        product.Capabilities,
 		"installed":           product.Installed,
 		"available":           product.Available,

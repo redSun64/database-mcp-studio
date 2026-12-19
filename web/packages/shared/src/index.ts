@@ -209,6 +209,7 @@ export interface CatalogProduct {
   prebuiltToolKeys?: string[];
   readOnlyVerification: boolean;
   optionalComponent?: string;
+  installVersion?: string;
   installed: boolean;
   available: boolean;
   unavailableReason?: string;

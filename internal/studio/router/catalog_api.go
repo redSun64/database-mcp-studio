@@ -5,8 +5,10 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/render"
 	"github.com/googleapis/mcp-toolbox/internal/studio/catalog"
+	"github.com/googleapis/mcp-toolbox/internal/studio/jdbc"
 	"github.com/googleapis/mcp-toolbox/internal/studio/store"
 )
 
@@ -71,4 +73,14 @@ func (h *APIHandler) authorizeSourceOperation(ctx context.Context, tenantID, sou
 	}
 	policy := catalog.ParsePolicy(row.PolicyJSON)
 	return catalog.Authorize(product, policy, callerPermissions(ctx), op)
+}
+
+func (h *APIHandler) installDriver(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "product")
+	if err := jdbc.Install(r.Context(), id); err != nil {
+		writeError(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	product, _ := catalog.Get(id)
+	render.JSON(w, r, product)
 }

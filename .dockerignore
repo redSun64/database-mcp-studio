@@ -13,3 +13,7 @@ toolbox-studio.db*
 # Git metadata
 .git/
 .gitignore
+
+jdbc-drivers/*.jar
+jdbc-bridge/out/
+database-mcp-studio*.exe

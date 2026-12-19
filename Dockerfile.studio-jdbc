@@ -35,9 +35,10 @@ FROM eclipse-temurin:21-jre
 WORKDIR /app
 COPY --from=backend /toolbox-studio /app/toolbox-studio
 COPY --from=jdbc-builder /jdbc-bridge/build/jdbc-bridge.jar /app/jdbc-bridge.jar
-RUN mkdir -p /app/jdbc-drivers && useradd --system --uid 10001 studio
+RUN useradd --system --uid 10001 studio && mkdir -p /data/drivers && chown -R studio /data
+VOLUME ["/data"]
 USER studio
 ENV TOOLBOX_JDBC_BRIDGE_JAR=/app/jdbc-bridge.jar
-ENV TOOLBOX_JDBC_DRIVER_DIR=/app/jdbc-drivers
+ENV TOOLBOX_JDBC_DRIVER_DIR=/data/drivers
 EXPOSE 8080
-ENTRYPOINT ["/app/toolbox-studio", "studio", "--address", "0.0.0.0", "--port", "8080"]
+ENTRYPOINT ["/app/toolbox-studio", "studio", "--address", "0.0.0.0", "--port", "8080", "--studio-db-dsn", "/data/toolbox-studio.db"]

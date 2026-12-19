@@ -91,6 +91,7 @@ type Product struct {
 	PrebuiltToolKeys          []string     `json:"prebuiltToolKeys,omitempty"`
 	ReadOnlyVerification      bool         `json:"readOnlyVerification"`
 	OptionalComponent         string       `json:"optionalComponent,omitempty"`
+	InstallVersion            string       `json:"installVersion,omitempty"`
 	Installed                 bool         `json:"installed"`
 	Available                 bool         `json:"available"`
 	UnavailableReason         string       `json:"unavailableReason,omitempty"`
@@ -520,6 +521,7 @@ func refreshProductStatus(p Product) Product {
 		}
 	case p.presetProduct:
 		installed, available, reason := jdbcctl.PresetStatus(p.ID)
+		p.InstallVersion = jdbcctl.InstallVersion(p.ID)
 		p.Installed = installed
 		p.Available = installed && available
 		p.UnavailableReason = reason

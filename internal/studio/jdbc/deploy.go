@@ -184,6 +184,7 @@ func LoadPresets(driverDir string) (map[string]Preset, error) {
 			return nil, fmt.Errorf("解析 TOOLBOX_JDBC_PRESETS 失败: %w", err)
 		}
 	}
+	addInstalledDrivers(driverDir, merged)
 	return merged, nil
 }
 

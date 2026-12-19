@@ -4,7 +4,11 @@ import type { CatalogCategory, CatalogCapability, CatalogProduct } from "@toolbo
 import {
   Boxes, BrainCircuit, Check, Database, Flame, Globe, Grid2X2, List, Network, Search, Server, Waves, Waypoints, Zap, type LucideIcon,
 } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import { Download, LoaderCircle } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { api } from "@/lib/api";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { sourceIcons, sourceImages } from "@/lib/source-icons";
@@ -62,6 +66,33 @@ export function SourcePicker({
   const [category, setCategory] = useState(() =>
     visibleCategories.some((c) => c.id === "common") ? "common" : visibleCategories[0]?.id ?? "all",
   );
+  const client = useQueryClient();
+  const [target, setTarget] = useState<CatalogProduct>();
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState("");
+  const installable = selectable.filter(p => !p.installed && p.installVersion);
+
+  async function install(product: CatalogProduct) {
+    setBusy(true);
+    setFailure("");
+    try {
+      const updated = await api.installDriver(product.id);
+      await client.invalidateQueries({ queryKey: ["catalog"] });
+      setTarget(undefined);
+      if (updated.available) {
+        setCategory("all");
+        onSelect(product.id);
+        toast.success(msg("驱动已安装，所有工作空间均可使用。"));
+      } else {
+        toast.warning(updated.unavailableReason || msg("缺少运行配置"));
+      }
+    } catch (err) {
+      setFailure(err instanceof Error ? err.message : msg("安装失败"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const [query, setQuery] = useState("");
   const [view, setView] = useState<"grid" | "list">("grid");
   const [notice, setNotice] = useState("");
@@ -83,6 +114,7 @@ export function SourcePicker({
           .includes(normalizedQuery),
       );
     }
+    if (category === "installable") return selectable.filter(p => !p.installed && p.installVersion);
     if (category === "all") return selectable;
     return selectable.filter((p) => p.categories.includes(category));
   }, [selectable, category, normalizedQuery]);
@@ -92,6 +124,11 @@ export function SourcePicker({
   const canNext = !!selectedProduct && selectedVisible && selectedProduct.installed && selectedProduct.available;
 
   function choose(product: CatalogProduct) {
+    if (!product.installed && product.installVersion) {
+      setFailure("");
+      setTarget(product);
+      return;
+    }
     if (!product.installed) {
       setNotice(msg(UNINSTALLED_MESSAGE));
       onSelect("");
@@ -125,11 +162,16 @@ export function SourcePicker({
   }
 
   const selectedLabel = selectedProduct?.label ?? selected;
-  const displayCategories = [...visibleCategories, allCategory];
+  const displayCategories = [allCategory, ...visibleCategories];
 
   return (
     <section className="conn-picker" aria-label={msg("数据库产品")}>
       <div className="conn-picker-tools">
+        <Button size="sm" variant={category === "installable" && !normalizedQuery ? "secondary" : "outline"}
+          aria-pressed={category === "installable" && !normalizedQuery}
+          onClick={() => selectCategory(category === "installable" ? "all" : "installable")}>
+          <Download />{msg("可安装")} · {installable.length}
+        </Button>
         <div className="conn-view-toggle" role="group" aria-label={msg("视图切换")}>
           <Button variant={view === "grid" ? "secondary" : "ghost"} size="icon-sm" aria-label={msg("网格视图")} aria-pressed={view === "grid"} onClick={() => setView("grid")}><Grid2X2 /></Button>
           <Button variant={view === "list" ? "secondary" : "ghost"} size="icon-sm" aria-label={msg("列表视图")} aria-pressed={view === "list"} onClick={() => setView("list")}><List /></Button>
@@ -141,7 +183,7 @@ export function SourcePicker({
             value={query}
             onChange={(e) => { setQuery(e.target.value); setNotice(""); }}
             placeholder={msg("搜索数据库类型（支持中文、英文和别名）")}
-            autoFocus
+
           />
         </div>
       </div>
@@ -170,7 +212,9 @@ export function SourcePicker({
           {rows.map((product) => {
             const isSelected = product.id === selected && canNext;
             const unavailable = !product.installed || !product.available;
-            const status = !product.installed ? msg("未安装") : !product.available ? msg("不可用") : "";
+            const offered = !product.installed && !!product.installVersion;
+            const status = offered ? msg("安装驱动") : !product.installed ? msg("暂不支持")
+              : product.available ? msg("已安装") : msg("缺少运行配置");
             return (
               <button
                 key={product.id}
@@ -178,14 +222,14 @@ export function SourcePicker({
                 role="option"
                 aria-selected={isSelected}
                 aria-label={status ? product.label + " · " + status : product.label}
-                title={unavailable ? (!product.installed ? msg(UNINSTALLED_MESSAGE) : product.unavailableReason) : product.label}
-                className={"conn-card" + (isSelected ? " selected" : "") + (unavailable ? " unavailable" : "")}
+                title={offered ? msg("安装后所有工作空间共享此驱动。") : unavailable ? (!product.installed ? msg(UNINSTALLED_MESSAGE) : product.unavailableReason) : product.label}
+                className={"conn-card" + (isSelected ? " selected" : "") + (offered ? " offered" : unavailable ? " unavailable" : "")}
                 onClick={() => choose(product)}
               >
                 {isSelected && <span className="conn-check" aria-hidden="true"><Check /></span>}
                 <span className="conn-card-icon"><SourceIcon type={product.id} /></span>
                 <span className="conn-card-name">{msg(product.label as never)}</span>
-                {status && <Badge variant={product.installed ? "outline" : "secondary"} className="conn-card-status">{status}</Badge>}
+                <span className="conn-card-status">{offered && <Download className="size-3" />}{status}</span>
               </button>
             );
           })}
@@ -207,6 +251,22 @@ export function SourcePicker({
         </div>
         <Button size="sm" disabled={!canNext} onClick={onNext}>{msg("下一步")} →</Button>
       </footer>
+      <Dialog open={!!target} onOpenChange={open => { if (!open && !busy) setTarget(undefined); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{msg("安装驱动")} · {target?.label}</DialogTitle>
+            <DialogDescription>{msg("从 Maven Central 下载")} {target?.label} JDBC {target?.installVersion}。{msg("安装后所有工作空间共享此驱动。")}</DialogDescription>
+          </DialogHeader>
+          {failure && <p role="alert" className="text-sm text-destructive">{failure}</p>}
+          <DialogFooter>
+            <Button variant="outline" disabled={busy} onClick={() => setTarget(undefined)}>{msg("取消")}</Button>
+            <Button disabled={busy} onClick={() => target && void install(target)}>
+              {busy ? <LoaderCircle className="animate-spin" /> : <Download />}
+              {busy ? msg("安装中…") : msg("安装驱动")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }
