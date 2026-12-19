@@ -46,7 +46,7 @@ export function SourceIcon({ type }: { type: string }) {
   </span>;
 }
 
-const UNINSTALLED_MESSAGE = "当前版本未包含该驱动，请等待后续版本提供。";
+const additionalProducts = new Set(["neo4j", "http"]);
 
 export function SourcePicker({
   products, categories, selected, onSelect, onNext,
@@ -57,12 +57,16 @@ export function SourcePicker({
   onSelect: (id: string) => void;
   onNext: () => void;
 }) {
-  const selectable = useMemo(() => products.filter((p) => p.selectable && !p.legacy), [products]);
-  const visibleCategories = useMemo(
-    () => categories.filter((c) => c.id !== "all" && c.count > 0),
-    [categories],
-  );
-  const allCategory = categories.find((c) => c.id === "all") ?? { id: "all", label: "全部", count: selectable.length };
+  const selectable = useMemo(() => products.filter((p) => {
+    if (!p.selectable || p.legacy) return false;
+    if (p.installVersion) return true;
+    return p.installed && (p.categories.includes("common") || additionalProducts.has(p.id));
+  }), [products]);
+  const visibleCategories = useMemo(() => categories
+    .filter((c) => c.id !== "all")
+    .map((c) => ({ ...c, count: selectable.filter((p) => p.categories.includes(c.id)).length }))
+    .filter((c) => c.count > 0), [categories, selectable]);
+  const allCategory = { id: "all", label: "全部", count: selectable.length };
   const [category, setCategory] = useState(() =>
     visibleCategories.some((c) => c.id === "common") ? "common" : visibleCategories[0]?.id ?? "all",
   );
@@ -127,11 +131,6 @@ export function SourcePicker({
     if (!product.installed && product.installVersion) {
       setFailure("");
       setTarget(product);
-      return;
-    }
-    if (!product.installed) {
-      setNotice(msg(UNINSTALLED_MESSAGE));
-      onSelect("");
       return;
     }
     if (!product.available) {
@@ -213,7 +212,7 @@ export function SourcePicker({
             const isSelected = product.id === selected && canNext;
             const unavailable = !product.installed || !product.available;
             const offered = !product.installed && !!product.installVersion;
-            const status = offered ? msg("安装驱动") : !product.installed ? msg("暂不支持")
+            const status = offered ? msg("安装驱动")
               : product.available ? msg("已安装") : msg("缺少运行配置");
             return (
               <button
@@ -222,7 +221,7 @@ export function SourcePicker({
                 role="option"
                 aria-selected={isSelected}
                 aria-label={status ? product.label + " · " + status : product.label}
-                title={offered ? msg("安装后所有工作空间共享此驱动。") : unavailable ? (!product.installed ? msg(UNINSTALLED_MESSAGE) : product.unavailableReason) : product.label}
+                title={offered ? msg("安装后所有工作空间共享此驱动。") : unavailable ? product.unavailableReason : product.label}
                 className={"conn-card" + (isSelected ? " selected" : "") + (offered ? " offered" : unavailable ? " unavailable" : "")}
                 onClick={() => choose(product)}
               >

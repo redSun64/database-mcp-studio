@@ -28,7 +28,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=frontend /app/web/studio/dist ./web/studio/dist
-RUN CGO_ENABLED=1 go build -o /toolbox-studio .
+RUN CGO_ENABLED=1 go build -ldflags='-s -w' -o /toolbox-studio .
 
 # Stage 4: Runtime with Java 21 + bridge JAR; drivers are mounted at runtime.
 FROM eclipse-temurin:21-jre

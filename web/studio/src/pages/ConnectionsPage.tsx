@@ -414,7 +414,7 @@ export function ConnectionsPage({ tenant, item, onCreateTool, onClose }: Connect
       {descriptor && !unavailable && !migrationRequired && <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><ShieldCheck className="size-4" />{msg("操作策略")}</CardTitle>
-          <CardDescription>{msg("最终可用操作取产品能力、数据源策略与调用者权限的交集；服务端在 API、管理代理和已发布 MCP 中执行同一套校验。")}</CardDescription>
+          <CardDescription>{msg("设置 Studio 可以通过此连接执行哪些操作。允许项留空时默认开放驱动支持的操作，勾选后只开放所选项。禁止项优先，数据库账号权限仍然生效。")}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <label className="flex items-start gap-2.5 text-sm">
@@ -426,7 +426,7 @@ export function ConnectionsPage({ tenant, item, onCreateTool, onClose }: Connect
           </label>
           <div className="grid gap-3 md:grid-cols-2">
             <div className="rounded-md border p-3">
-              <div className="mb-2 text-xs font-medium">{msg("允许的操作（留空继承产品能力）")}</div>
+              <div className="mb-2 text-xs font-medium">{msg("仅允许以下操作（可留空）")}</div>
               <div className="flex flex-wrap gap-3">
                 {operations.map((op) => {
                   const supported = descriptor.capabilities.includes(op);
