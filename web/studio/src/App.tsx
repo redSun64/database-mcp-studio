@@ -163,7 +163,7 @@ const SYSTEM_NAV = [
   {
     id: "ai-guide",
     get label() {
-      return msg("连接编程助手");
+      return msg("连接 Agent");
     },
     icon: BookOpen,
   },
@@ -738,7 +738,7 @@ function StudioShell() {
         </header>
 
         <DirtyContext.Provider value={dirty}>
-          <div className="workspace" key={tenantSlug}>
+          <div className="workspace" data-page={tab} key={tenantSlug}>
             {tenants.isPending ? (
               <p role="status">{msg("正在载入工作区…")}</p>
             ) : tenants.isError ? (

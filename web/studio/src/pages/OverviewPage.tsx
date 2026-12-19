@@ -163,7 +163,7 @@ export function OverviewPage({ tenant, space, go }: { tenant: string; space: Wor
 
           </div>
           {recentCalls.length > 0 ? (
-            <div className="h-64 w-full text-xs">
+            <div className="h-[clamp(16rem,26dvh,32rem)] w-full text-xs">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={trend} margin={{ top: 8, right: 12, left: -18, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
@@ -189,7 +189,7 @@ export function OverviewPage({ tenant, space, go }: { tenant: string; space: Wor
               </ResponsiveContainer>
             </div>
           ) : (
-            <div className="flex h-64 flex-col items-center justify-center gap-2 rounded-lg border border-dashed text-xs text-muted-foreground">
+            <div className="flex h-[clamp(16rem,26dvh,32rem)] flex-col items-center justify-center gap-2 rounded-lg border border-dashed text-xs text-muted-foreground">
               <Activity className="size-5 opacity-60" />
               {logs.isPending ? msg("正在读取调用记录…") : msg("近 24 小时暂无调用记录，发布端点并调用后这里会展示趋势。")}
             </div>

@@ -86,36 +86,46 @@ export function AiGuidePage({ tenant }: { tenant: string }) {
   const display = revealedToken && !showToken ? config.replace(revealedToken, "••••••••") : config;
 
   return (
-    <section className="mx-auto max-w-4xl space-y-5">
-      <div className="page-heading"><h1>{msg("连接编程助手")}</h1></div>
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2"><PlugZap className="size-5 text-primary" />{msg("配置 MCP")}</CardTitle>
-          <CardDescription>{msg("在开发工具中连接工作空间 {0}。已配置过的项目可直接复制下方指令。", tenant)}</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <select className="rounded-md border bg-background px-3 py-2 text-sm" aria-label={msg("客户端")} value={client} onChange={e => setClient(e.target.value)}>
-              <option value="json">MCP JSON</option>
-              <option value="codex">Codex · config.toml</option>
-            </select>
-            <Button variant="outline" disabled={issueKey.isPending || !keyName.trim()} onClick={() => issueKey.mutate()}>
-              <KeyRound />{issueKey.isPending ? msg("生成中…") : msg("生成令牌")}
-            </Button>
-            <Button onClick={() => copyText(config)}><Copy />{msg("复制配置")}</Button>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            {client === "json" && revealedToken ? msg("配置含一次性显示的令牌，请保存在客户端私有设置中。") : msg("将工作空间令牌设为客户端环境变量 STUDIO_AGENT_TOKEN。")}
-          </p>
-          {revealedToken && <Button variant="outline" size="sm" onClick={() => copyText(revealedToken)}><Copy />{msg("复制令牌")}</Button>}
-          <details className="rounded-lg border px-4 py-3 text-sm">
-            <summary className="cursor-pointer">{msg("查看配置与 MCP 地址")}</summary>
-            <Button className="mt-3" size="sm" variant="outline" onClick={() => copyText(mcpUrl)}><Copy />{msg("当前工作区 MCP 地址")}</Button>
+    <section className="space-y-5">
+      <div className="page-heading"><h1>{msg("连接 Agent")}</h1></div>
+      <div className="agent-layout">
+        <Card className="agent-config">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2"><PlugZap className="size-5 text-primary" />{msg("配置 MCP")}</CardTitle>
+            <CardDescription>{msg("在客户端中添加此配置，连接工作空间 {0}。", tenant)}</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="agent-url">{msg("当前工作区 MCP 地址")}</Label>
+              <div className="flex items-center gap-2">
+                <Input id="agent-url" className="min-w-0 font-mono text-xs" readOnly value={mcpUrl} />
+                <Button variant="outline" size="icon" aria-label={msg("复制")} onClick={() => copyText(mcpUrl)}><Copy /></Button>
+              </div>
+            </div>
+            <div className="overflow-hidden rounded-lg border">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/40 p-2">
+                <Select value={client} onValueChange={setClient}>
+                  <SelectTrigger aria-label={msg("客户端")}><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="json">MCP JSON</SelectItem>
+                    <SelectItem value="codex">Codex · config.toml</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Button size="sm" onClick={() => copyText(config)}><Copy />{msg("复制配置")}</Button>
+              </div>
+              <pre className="overflow-x-auto p-4 text-xs leading-6">{display}</pre>
+            </div>
+            <p className="break-words text-sm text-muted-foreground">
+              {client === "json" && revealedToken ? msg("配置含一次性显示的令牌，请保存在客户端私有设置中。") : msg("将工作空间令牌设为客户端环境变量 STUDIO_AGENT_TOKEN。")}
+            </p>
             {client === "json" && revealedToken && <Button size="sm" variant="ghost" onClick={() => setShowToken(!showToken)}>{showToken ? msg("隐藏令牌") : msg("显示令牌")}</Button>}
-            <pre className="mt-3 overflow-auto rounded-md bg-muted p-3 text-xs">{display}</pre>
-          </details>
-          <details className="space-y-3 text-sm">
-            <summary className="cursor-pointer text-muted-foreground">{msg("令牌管理与调试权限")} · {keys.data?.length ?? 0}</summary>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2"><KeyRound className="size-5 text-primary" />{msg("令牌管理与调试权限")}</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
             <div className="flex flex-wrap items-end gap-2">
               <div className="min-w-[160px] flex-1 space-y-1.5">
                 <Label htmlFor="agent-key-name" className="text-xs">{msg("凭据名称")}</Label>
@@ -144,8 +154,13 @@ export function AiGuidePage({ tenant }: { tenant: string }) {
                 </Select>
               </div>
 
+              <Button disabled={issueKey.isPending || !keyName.trim()} onClick={() => issueKey.mutate()}>
+                <KeyRound />{issueKey.isPending ? msg("生成中…") : msg("生成令牌")}
+              </Button>
             </div>
-
+            {revealedToken && (
+              <Button variant="outline" size="sm" onClick={() => copyText(revealedToken)}><Copy />{msg("复制令牌")}</Button>
+            )}
             {keys.isError ? (
               <p className="text-xs text-destructive">{keys.error.message}</p>
             ) : keys.data?.length ? (
@@ -175,19 +190,19 @@ export function AiGuidePage({ tenant }: { tenant: string }) {
               <p className="text-2xs text-muted-foreground">{msg("还没有 Agent Key。生成后令牌只展示一次。")}</p>
             )}
 
-          </details>
-        </CardContent>
-      </Card>
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2"><Bot className="size-5 text-primary" />{msg("在项目中发给 Agent")}</CardTitle>
-          <CardDescription>{msg("在业务项目目录中发送这句话，生成的工具会进入草稿，由你审核并发布。")}</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <p className="rounded-lg bg-muted/60 p-4 text-sm leading-7">{prompt}</p>
-          <Button onClick={() => copyText(prompt)}><Copy />{msg("复制指令")}</Button>
-        </CardContent>
-      </Card>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2"><Bot className="size-5 text-primary" />{msg("在项目中发给 Agent")}</CardTitle>
+            <CardDescription>{msg("在业务项目目录中发送这句话，生成的工具会进入草稿，由你审核并发布。")}</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <p className="rounded-lg bg-muted/60 p-4 text-sm leading-7">{prompt}</p>
+            <Button onClick={() => copyText(prompt)}><Copy />{msg("复制指令")}</Button>
+          </CardContent>
+        </Card>
+      </div>
     </section>
   );
 }

@@ -1,3 +1,4 @@
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { downloadWorkspace } from "@/lib/archive";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -187,11 +188,13 @@ function DraftEditor({
       <div className="page-heading">
         <h2>{msg("YAML 配置")}</h2>
         <div className="flex flex-wrap items-center gap-2">
-          <select className="rounded-md border bg-background px-2 py-1.5 text-sm" aria-label={msg("保存方式")} disabled={busy} value={mode}
-            onChange={e => { setMode(e.target.value); review.reset(); }}>
-            <option value="merge">{msg("合并 · 保留未列出的配置")}</option>
-            <option value="replace">{msg("替换 · 删除未列出的配置")}</option>
-          </select>
+          <Select disabled={busy} value={mode} onValueChange={value => { setMode(value); review.reset(); }}>
+            <SelectTrigger aria-label={msg("保存方式")}><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="merge">{msg("合并 · 保留未列出的配置")}</SelectItem>
+              <SelectItem value="replace">{msg("替换 · 删除未列出的配置")}</SelectItem>
+            </SelectContent>
+          </Select>
           <Button variant="ghost" disabled={busy} onClick={() => copyText(text)}><Copy />{msg("复制 YAML")}</Button>
           <Button variant="ghost" disabled={busy} onClick={downloadYaml}><Download />{msg("导出 YAML")}</Button>
           <Button variant="outline" disabled={busy} onClick={() => review.mutate(false)}>
