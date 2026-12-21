@@ -194,6 +194,7 @@ var fieldLabels = map[string]string{
 	"statement":          "查询语句",
 	"parameters":         "输入参数",
 	"includeQueryMeta":   "返回查询元数据",
+	"includeChartParams": "启用显式图表参数",
 }
 
 func describe(id, label, source string, config any) TypeDescriptor {
@@ -214,6 +215,9 @@ func describe(id, label, source string, config any) TypeDescriptor {
 			continue
 		}
 		f := FieldSchema{Name: key, Title: fieldLabels[key], Required: strings.Contains(sf.Tag.Get("validate"), "required"), Secret: crypto.IsSensitiveKey(key)}
+		if strings.HasSuffix(id, "-execute-sql") && key == "readOnly" {
+			f.Title = "强制只读 SQL 校验"
+		}
 		if id == "mysql" && key == "database" {
 			f.Required = true
 			f.Placeholder = "填写要连接的数据库名称"

@@ -11,6 +11,9 @@ import (
 
 	yaml "github.com/goccy/go-yaml"
 	"github.com/googleapis/mcp-toolbox/internal/group"
+	"github.com/googleapis/mcp-toolbox/internal/prebuiltconfigs"
+	"github.com/googleapis/mcp-toolbox/internal/resources"
+	"github.com/googleapis/mcp-toolbox/internal/resources/text"
 	"github.com/googleapis/mcp-toolbox/internal/server"
 	"github.com/googleapis/mcp-toolbox/internal/studio/apps"
 	"github.com/googleapis/mcp-toolbox/internal/studio/catalog"
@@ -189,6 +192,49 @@ func buildServerConfig(ctx context.Context, snap store.TenantSnapshot, cipher *c
 	// 4. Decode enabled endpoints -> upstream Groups + Studio EndpointMeta.
 	epMetas := make(map[string]EndpointMeta, len(snap.Endpoints))
 	prebuiltOrigins := make(map[string]string) // exposedName -> "sourceName:toolName"
+	builtinChartCreated := false
+	ensureBuiltinChartResource := func() error {
+		if builtinChartCreated {
+			return nil
+		}
+		if _, exists := cfg.ResourceConfigs[BuiltinChartAppName]; exists {
+			return fmt.Errorf("workspace defines a custom app named %q which conflicts with the built-in SQL chart resource", BuiltinChartAppName)
+		}
+		for name, rc := range cfg.ResourceConfigs {
+			if rc != nil && rc.GetURI() == BuiltinChartAppURI {
+				return fmt.Errorf("workspace app %q already uses reserved URI %q", name, BuiltinChartAppURI)
+			}
+		}
+		asset, err := prebuiltconfigs.GetAsset(BuiltinChartAssetName)
+		if err != nil {
+			return fmt.Errorf("load built-in SQL chart app: %w", err)
+		}
+		prefersBorder := true
+		clipboardWrite := true
+		rc := &text.Config{
+			ResourceConfigBase: resources.ResourceConfigBase{
+				ConfigBase: resources.ConfigBase{
+					Name:          BuiltinChartAppName,
+					Type:          "text",
+					Title:         "SQL 图表",
+					Description:   "Database MCP Studio 内置单组件 ECharts 图表视图",
+					MimeType:      resources.UIMimeType,
+					UI:            true,
+					Permissions:   &resources.PermissionsConfig{ClipboardWrite: &clipboardWrite},
+					PrefersBorder: &prefersBorder,
+				},
+				URI: BuiltinChartAppURI,
+			},
+			Text: string(asset),
+		}
+		rc.SetDefaults()
+		if err := rc.Validate(); err != nil {
+			return fmt.Errorf("validate built-in SQL chart app: %w", err)
+		}
+		cfg.ResourceConfigs[BuiltinChartAppName] = rc
+		builtinChartCreated = true
+		return nil
+	}
 	for _, ep := range snap.Endpoints {
 		if !ep.Enabled {
 			continue
@@ -237,13 +283,20 @@ func buildServerConfig(ctx context.Context, snap store.TenantSnapshot, cipher *c
 			if _, exists := toolsByName[exposedName]; exists {
 				return cfg, nil, fmt.Errorf("endpoint %q prebuilt tool %q collides with custom tool of the same name", ep.Slug, exposedName)
 			}
+			uiResourceName := ""
+			if strings.EqualFold(strings.TrimSpace(pb.ToolName), RenderSQLChartToolName) {
+				if err := ensureBuiltinChartResource(); err != nil {
+					return cfg, nil, fmt.Errorf("endpoint %q: %w", ep.Slug, err)
+				}
+				uiResourceName = BuiltinChartAppName
+			}
 			originKey := pb.SourceName + ":" + pb.ToolName
 			if prevOrigin, exists := prebuiltOrigins[exposedName]; exists {
 				if prevOrigin != originKey {
 					return cfg, nil, fmt.Errorf("endpoint %q prebuilt tool %q (%s) collides with %s", ep.Slug, exposedName, originKey, prevOrigin)
 				}
 			} else {
-				tc, rawDoc, err := BuildPrebuiltToolConfig(ctx, srcType, pb.SourceName, exposedName, pb.ToolName)
+				tc, rawDoc, err := buildPrebuiltToolConfig(ctx, srcType, pb.SourceName, exposedName, pb.ToolName, uiResourceName)
 				if err != nil {
 					return cfg, nil, fmt.Errorf("endpoint %q: %w", ep.Slug, err)
 				}
@@ -254,6 +307,10 @@ func buildServerConfig(ctx context.Context, snap store.TenantSnapshot, cipher *c
 				}
 				cfg.ToolConfigs[exposedName] = tc
 				prebuiltOrigins[exposedName] = originKey
+			}
+			if uiResourceName != "" {
+				allowedUINames[uiResourceName] = struct{}{}
+				allowedUIURIs[BuiltinChartAppURI] = struct{}{}
 			}
 			if _, already := allowedTools[exposedName]; !already {
 				allowedTools[exposedName] = struct{}{}
@@ -413,6 +470,11 @@ func workspaceDocuments(snap store.TenantSnapshot, agent bool) ([]document, erro
 			if _, ok := exportedPrebuilt[exposed]; !ok {
 				if srcType, ok := sourceTypes[pb.SourceName]; ok {
 					if _, rawDoc, err := BuildPrebuiltToolConfig(context.Background(), srcType, pb.SourceName, exposed, pb.ToolName); err == nil {
+						// Built-in UI resources (e.g. studio_sql_chart) are auto-mounted at build time
+						// and intentionally not exported as a dangling resource reference.
+						if uiMap, ok := rawDoc["ui"].(map[string]any); ok && uiMap["resource"] == BuiltinChartAppName {
+							delete(rawDoc, "ui")
+						}
 						rawDoc["kind"] = "tool"
 						docs = append(docs, rawDoc)
 						exportedPrebuilt[exposed] = struct{}{}

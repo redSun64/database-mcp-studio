@@ -16,12 +16,12 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=frontend /app/web/studio/dist ./web/studio/dist
-RUN CGO_ENABLED=1 go build -ldflags='-s -w' -o /toolbox-studio .
+RUN CGO_ENABLED=0 go build -ldflags='-s -w' -o /toolbox-studio ./cmd/studio
 
 # Stage 3: Minimal runtime image
-FROM gcr.io/distroless/cc-debian13:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot
 WORKDIR /app
 COPY --from=backend /toolbox-studio /toolbox-studio
 USER nonroot
 EXPOSE 8080
-ENTRYPOINT ["/toolbox-studio", "studio", "--address", "0.0.0.0", "--port", "8080"]
+ENTRYPOINT ["/toolbox-studio", "--address", "0.0.0.0", "--port", "8080"]

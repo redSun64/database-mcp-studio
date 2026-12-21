@@ -50,10 +50,12 @@ type compatibleSource interface {
 }
 
 type Config struct {
-	tools.ConfigBase `yaml:",inline"`
-	Type             string `yaml:"type" validate:"required"`
-	Source           string `yaml:"source" validate:"required"`
-	IncludeQueryMeta bool   `yaml:"includeQueryMeta,omitempty"`
+	tools.ConfigBase   `yaml:",inline"`
+	Type               string `yaml:"type" validate:"required"`
+	Source             string `yaml:"source" validate:"required"`
+	IncludeQueryMeta   bool   `yaml:"includeQueryMeta,omitempty"`
+	IncludeChartParams bool   `yaml:"includeChartParams,omitempty"`
+	ReadOnly           bool   `yaml:"readOnly,omitempty"`
 }
 
 // validate interface
@@ -74,11 +76,18 @@ func (cfg Config) Initialize(context.Context) (tools.Tool, error) {
 
 	sqlParameter := parameters.NewStringParameter("sql", "The sql to execute.")
 	params := parameters.Parameters{sqlParameter}
+	if cfg.IncludeChartParams {
+		params = append(params, querymeta.ChartParameters()...)
+	}
+	defaultAnnotations := tools.NewDestructiveAnnotations
+	if cfg.ReadOnly {
+		defaultAnnotations = tools.NewReadOnlyAnnotations
+	}
 
 	return Tool{
 		BaseTool: tools.NewBaseTool(
 			cfg,
-			tools.GetAnnotationsOrDefault(cfg.Annotations, tools.NewDestructiveAnnotations),
+			tools.GetAnnotationsOrDefault(cfg.Annotations, defaultAnnotations),
 			tools.Manifest{Description: cfg.Description, Parameters: params.Manifest(), AuthRequired: cfg.AuthRequired},
 			params,
 		),
@@ -109,12 +118,23 @@ func (t Tool) Invoke(ctx context.Context, s sources.Source, params parameters.Pa
 	if !ok {
 		return nil, util.NewClientServerError("source used is not compatible with the tool", http.StatusInternalServerError, nil)
 	}
-	sqlStr, ok := params.AsMap()["sql"].(string)
+	paramsMap := params.AsMap()
+	sqlStr, ok := paramsMap["sql"].(string)
 	if !ok {
 		return nil, util.NewAgentError("missing or invalid 'sql' parameter", nil)
 	}
 	if sqlStr == "" {
 		return nil, util.NewAgentError("sql parameter cannot be empty", nil)
+	}
+	if t.Cfg.IncludeChartParams {
+		if err := querymeta.ValidateChartParams(paramsMap); err != nil {
+			return nil, util.NewAgentError(err.Error(), nil)
+		}
+	}
+	if t.Cfg.ReadOnly {
+		if err := querymeta.ValidateReadOnlyChartSQL("sqlite", sqlStr); err != nil {
+			return nil, util.NewAgentError(err.Error(), nil)
+		}
 	}
 
 	// Log the query executed for debugging.
@@ -128,12 +148,25 @@ func (t Tool) Invoke(ctx context.Context, s sources.Source, params parameters.Pa
 	if err != nil {
 		return nil, util.ProcessGeneralError(err)
 	}
+	if t.Cfg.IncludeChartParams {
+		res, chartErr := querymeta.BuildExplicitChartResult(querymeta.Options{
+			ToolName:  t.Cfg.Name,
+			Dialect:   "sqlite",
+			Statement: sqlStr,
+			Args:      paramsMap,
+			Rows:      resp,
+		})
+		if chartErr != nil {
+			return nil, util.NewAgentError(chartErr.Error(), nil)
+		}
+		return res, nil
+	}
 	if t.Cfg.IncludeQueryMeta {
 		return querymeta.BuildStructuredResult(querymeta.Options{
 			ToolName:  t.Cfg.Name,
 			Dialect:   "sqlite",
 			Statement: sqlStr,
-			Args:      params.AsMap(),
+			Args:      paramsMap,
 			Rows:      resp,
 		}), nil
 	}

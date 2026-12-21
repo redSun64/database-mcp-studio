@@ -460,6 +460,10 @@ func PrebuiltToolPolicy(toolName, toolType string) ToolSemantics {
 	if name == "" {
 		name = raw
 	}
+	if name == "render_sql_chart" {
+		base.Operation, base.ReadOnly = CapQuery, ReadOnlySQLVerified
+		return base
+	}
 	if name == "execute_sql" || strings.Contains(raw, "execute-sql") {
 		base.Operation, base.ReadOnly = CapExecute, ReadOnlyUnverified
 		return base

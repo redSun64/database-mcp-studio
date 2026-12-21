@@ -47,6 +47,7 @@ var fieldLabels = map[string]string{
 	"statement":          "查询语句",
 	"parameters":         "输入参数",
 	"includeQueryMeta":   "返回查询元数据",
+	"includeChartParams": "启用显式图表参数",
 	"databasePort":       "端口",
 	"queryTimeout":       "查询超时",
 	"sqlCommenter":       "SQL 注释",

@@ -28,7 +28,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=frontend /app/web/studio/dist ./web/studio/dist
-RUN CGO_ENABLED=1 go build -ldflags='-s -w' -o /toolbox-studio .
+RUN CGO_ENABLED=0 go build -ldflags='-s -w' -o /toolbox-studio ./cmd/studio
 
 # Stage 4: Runtime with Java 21 + bridge JAR; drivers are mounted at runtime.
 FROM eclipse-temurin:21-jre
@@ -41,4 +41,4 @@ USER studio
 ENV TOOLBOX_JDBC_BRIDGE_JAR=/app/jdbc-bridge.jar
 ENV TOOLBOX_JDBC_DRIVER_DIR=/data/drivers
 EXPOSE 8080
-ENTRYPOINT ["/app/toolbox-studio", "studio", "--address", "0.0.0.0", "--port", "8080", "--studio-db-dsn", "/data/toolbox-studio.db"]
+ENTRYPOINT ["/app/toolbox-studio", "--address", "0.0.0.0", "--port", "8080", "--db-dsn", "/data/toolbox-studio.db"]

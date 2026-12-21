@@ -50,10 +50,12 @@ type compatibleSource interface {
 }
 
 type Config struct {
-	tools.ConfigBase `yaml:",inline"`
-	Type             string `yaml:"type" validate:"required"`
-	Source           string `yaml:"source" validate:"required"`
-	IncludeQueryMeta bool   `yaml:"includeQueryMeta,omitempty"`
+	tools.ConfigBase   `yaml:",inline"`
+	Type               string `yaml:"type" validate:"required"`
+	Source             string `yaml:"source" validate:"required"`
+	IncludeQueryMeta   bool   `yaml:"includeQueryMeta,omitempty"`
+	IncludeChartParams bool   `yaml:"includeChartParams,omitempty"`
+	ReadOnly           bool   `yaml:"readOnly,omitempty"`
 }
 
 // validate interface
@@ -74,11 +76,18 @@ func (cfg Config) Initialize(context.Context) (tools.Tool, error) {
 
 	sqlParameter := parameters.NewStringParameter("sql", "The sql to execute.")
 	allParameters := parameters.Parameters{sqlParameter}
+	if cfg.IncludeChartParams {
+		allParameters = append(allParameters, querymeta.ChartParameters()...)
+	}
+	defaultAnnotations := tools.NewDestructiveAnnotations
+	if cfg.ReadOnly {
+		defaultAnnotations = tools.NewReadOnlyAnnotations
+	}
 
 	return Tool{
 		BaseTool: tools.NewBaseTool(
 			cfg,
-			tools.GetAnnotationsOrDefault(cfg.Annotations, tools.NewDestructiveAnnotations),
+			tools.GetAnnotationsOrDefault(cfg.Annotations, defaultAnnotations),
 			tools.Manifest{Description: cfg.Description, Parameters: allParameters.Manifest(), AuthRequired: cfg.AuthRequired},
 			allParameters,
 		),
@@ -102,6 +111,16 @@ func (t Tool) Invoke(ctx context.Context, s sources.Source, params parameters.Pa
 	if !ok {
 		return nil, util.NewAgentError(fmt.Sprintf("unable to get cast %s", paramsMap["sql"]), nil)
 	}
+	if t.Cfg.IncludeChartParams {
+		if err := querymeta.ValidateChartParams(paramsMap); err != nil {
+			return nil, util.NewAgentError(err.Error(), nil)
+		}
+	}
+	if t.Cfg.ReadOnly {
+		if err := querymeta.ValidateReadOnlyChartSQL("mssql", sqlStr); err != nil {
+			return nil, util.NewAgentError(err.Error(), nil)
+		}
+	}
 
 	// Log the query executed for debugging.
 	logger, err := util.LoggerFromContext(ctx)
@@ -112,6 +131,19 @@ func (t Tool) Invoke(ctx context.Context, s sources.Source, params parameters.Pa
 	resp, err := source.RunSQL(ctx, sqlStr, nil)
 	if err != nil {
 		return nil, util.ProcessGeneralError(err)
+	}
+	if t.Cfg.IncludeChartParams {
+		res, chartErr := querymeta.BuildExplicitChartResult(querymeta.Options{
+			ToolName:  t.Cfg.Name,
+			Dialect:   "mssql",
+			Statement: sqlStr,
+			Args:      paramsMap,
+			Rows:      resp,
+		})
+		if chartErr != nil {
+			return nil, util.NewAgentError(chartErr.Error(), nil)
+		}
+		return res, nil
 	}
 	if t.Cfg.IncludeQueryMeta {
 		return querymeta.BuildStructuredResult(querymeta.Options{

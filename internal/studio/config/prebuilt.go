@@ -23,6 +23,17 @@ type PrebuiltToolBinding struct {
 	Name       string `json:"name,omitempty"`
 }
 
+const (
+	// BuiltinChartAppName is the reserved internal resource name for the built-in SQL chart UI.
+	BuiltinChartAppName = "studio_sql_chart"
+	// BuiltinChartAppURI is the UI resource URI for the built-in SQL chart app.
+	BuiltinChartAppURI = "ui://studio/sql-chart"
+	// BuiltinChartAssetName is the embedded HTML asset file name.
+	BuiltinChartAssetName = "sql-chart.html"
+	// RenderSQLChartToolName is the preset chart tool template name.
+	RenderSQLChartToolName = "render_sql_chart"
+)
+
 // EffectiveName returns the MCP tool name exposed by this binding.
 func (b PrebuiltToolBinding) EffectiveName() string {
 	if strings.TrimSpace(b.Name) != "" {
@@ -77,6 +88,12 @@ var prebuiltUIMeta = map[string]struct {
 		Category: "query",
 		DescZH:   "允许模型按需编写并执行动态 SQL 语句（建议配合只读权限使用）",
 		ReadOnly: false,
+	},
+	"render_sql_chart": {
+		Label:    "SQL 图表渲染 (render_sql_chart)",
+		Category: "query",
+		DescZH:   "执行前强制只读 SQL 校验，自动挂载内置单组件 ECharts 视图，并返回精简 SQL 与 widget 供业务侧物化。",
+		ReadOnly: true,
 	},
 	"get_query_plan": {
 		Label:    "分析执行计划 (get_query_plan)",
@@ -288,6 +305,17 @@ func BuildPrebuiltToolConfig(
 	exposedName string,
 	toolName string,
 ) (tools.ToolConfig, map[string]any, error) {
+	return buildPrebuiltToolConfig(ctx, sourceType, sourceName, exposedName, toolName, "")
+}
+
+func buildPrebuiltToolConfig(
+	ctx context.Context,
+	sourceType string,
+	sourceName string,
+	exposedName string,
+	toolName string,
+	uiResourceName string,
+) (tools.ToolConfig, map[string]any, error) {
 	entries := loadPrebuiltEntriesBySourceType()[sourceType]
 	for _, entry := range entries {
 		if entry.Descriptor.ToolName != toolName {
@@ -296,6 +324,9 @@ func BuildPrebuiltToolConfig(
 		raw := cloneAnyMap(entry.RawDoc)
 		raw["name"] = exposedName
 		raw["source"] = sourceName
+		if uiResourceName != "" {
+			raw["ui"] = map[string]any{"resource": uiResourceName}
+		}
 		tc, err := server.UnmarshalYAMLToolConfig(ctx, exposedName, raw)
 		if err != nil {
 			return nil, nil, fmt.Errorf("validate prebuilt tool %q (%s) on source %q: %w", toolName, exposedName, sourceName, err)

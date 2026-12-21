@@ -7,13 +7,19 @@
 # Local build outputs and dependencies
 web/node_modules/
 web/*/node_modules/
-web/studio/dist/
+web/*/dist/
 toolbox-studio.db*
+*.db
+*.db-shm
+*.db-wal
 
-# Git metadata
+# Git metadata and docs artifacts
 .git/
 .gitignore
+docs/studio/screenshots/
 
 jdbc-drivers/*.jar
 jdbc-bridge/out/
-database-mcp-studio*.exe
+*.exe
+*.exe~
+*.log

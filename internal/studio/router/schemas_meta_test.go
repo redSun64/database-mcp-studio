@@ -19,21 +19,32 @@ func TestMySQLDatabaseRequired(t *testing.T) {
 
 func TestSQLQueryMetaFields(t *testing.T) {
 	want := map[string]bool{
-		"mysql-sql":            true,
+		"mysql-sql":            false,
 		"mysql-execute-sql":    true,
-		"postgres-sql":         true,
+		"postgres-sql":         false,
 		"postgres-execute-sql": true,
-		"sqlite-sql":           true,
+		"sqlite-sql":           false,
 		"sqlite-execute-sql":   true,
-		"mssql-sql":            true,
+		"mssql-sql":            false,
 		"mssql-execute-sql":    true,
 	}
 	for _, tool := range BuiltinSchemas()["tools"] {
-		if want[tool.Type] {
+		if wantChart, ok := want[tool.Type]; ok {
 			hasMeta := false
+			hasChart := false
+			hasReadOnly := false
 			for _, f := range tool.Fields {
 				if f.Name == "includeChartParams" {
-					t.Fatalf("unexpected includeChartParams on %q", tool.Type)
+					hasChart = true
+					if f.Title != "启用显式图表参数" {
+						t.Fatalf("unexpected includeChartParams label on %q: %q", tool.Type, f.Title)
+					}
+				}
+				if f.Name == "readOnly" {
+					hasReadOnly = true
+					if f.Title != "强制只读 SQL 校验" {
+						t.Fatalf("unexpected readOnly label on %q: %q", tool.Type, f.Title)
+					}
 				}
 				if f.Name == "includeQueryMeta" {
 					hasMeta = true
@@ -41,6 +52,12 @@ func TestSQLQueryMetaFields(t *testing.T) {
 			}
 			if !hasMeta {
 				t.Fatalf("expected includeQueryMeta field on %q", tool.Type)
+			}
+			if hasChart != wantChart {
+				t.Fatalf("includeChartParams presence mismatch on %q: got %v want %v", tool.Type, hasChart, wantChart)
+			}
+			if wantChart != hasReadOnly {
+				t.Fatalf("readOnly presence mismatch on %q: got %v want %v", tool.Type, hasReadOnly, wantChart)
 			}
 			delete(want, tool.Type)
 		}

@@ -117,6 +117,7 @@ func main() {
 	masterKey := flag.String("master-key", "", "Master encryption key (required unless -dev-mode is set)")
 	devMode := flag.Bool("dev-mode", false, "Explicitly allow the insecure local development fallback master key")
 	adminToken := flag.String("admin-token", "", "Optional admin bearer token")
+	disableExtensionCheck := flag.Bool("disable-extension-check", false, "Disable client extension capability checks in older MCP protocol versions")
 	flag.Parse()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -147,8 +148,9 @@ func main() {
 		DBDriver:   *dbDriver,
 		DBDSN:      *dbDSN,
 		MasterKey:  *masterKey,
-		DevMode:    *devMode,
-		AdminToken: *adminToken,
+		DevMode:               *devMode,
+		AdminToken:            *adminToken,
+		DisableExtensionCheck: *disableExtensionCheck,
 	}, logger, inst)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "studio init failed: %v\n", err)

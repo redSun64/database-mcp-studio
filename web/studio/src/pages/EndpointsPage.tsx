@@ -494,7 +494,11 @@ export function EndpointsPage({
                                       <Badge variant="outline" className="text-3xs font-normal">
                                         {categoryText(pb.category)}
                                       </Badge>
-                                      {!pb.readOnly && (
+                                      {pb.readOnly ? (
+                                        <Badge variant="outline" className="text-3xs font-normal">
+                                          {msg("只读")}
+                                        </Badge>
+                                      ) : (
                                         <Badge variant="secondary" className="text-3xs font-normal">
                                           {msg("可执行写操作")}
                                         </Badge>

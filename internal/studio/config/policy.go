@@ -312,6 +312,15 @@ func prepareToolForPolicy(src store.Source, toolType, toolName string, rawConfig
 			if !p.ReadOnlyVerification {
 				return sem, false, fmt.Errorf("product %q cannot prove read-only SQL semantics", p.ID)
 			}
+			if prebuilt && strings.EqualFold(strings.TrimSpace(toolName), RenderSQLChartToolName) {
+				// render_sql_chart has no static statement: SQL is supplied at runtime and guarded
+				// by sqlguard.ValidateReadOnlySQL in Invoke(). Require explicit readOnly: true.
+				if ro, _ := rawConfig["readOnly"].(bool); !ro {
+					return sem, false, fmt.Errorf("tool %q requires readOnly: true in read-only execution", toolName)
+				}
+				readOnlySatisfied = true
+				break
+			}
 			if strings.HasSuffix(toolType, "-sql") {
 				if err := validateSQLToolReadOnly(toolType, toolName, rawConfig); err != nil {
 					return sem, false, err

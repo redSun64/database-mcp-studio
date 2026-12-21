@@ -16,6 +16,7 @@ package prebuiltconfigs
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -270,6 +271,30 @@ func TestGetPrebuiltTool(t *testing.T) {
 	}
 	if len(oracle_config) <= 0 {
 		t.Fatalf("unexpected error: could not fetch oracle prebuilt tools yaml")
+	}
+}
+
+func TestGetBuiltinChartAsset(t *testing.T) {
+	data, err := GetAsset("sql-chart.html")
+	if err != nil {
+		t.Fatalf("GetAsset(sql-chart.html): %v", err)
+	}
+	if len(data) == 0 || len(data) > 2*1024*1024 {
+		t.Fatalf("sql-chart.html size %d outside (0, 2MiB]", len(data))
+	}
+	body := string(data)
+	for _, want := range []string{"<!doctype html>", "SQL 图表 - MCP App"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("sql-chart.html missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{"special-job", "COLUMN_LABELS", "<script src=", "<link rel=\"stylesheet\""} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("sql-chart.html unexpectedly contains %q", forbidden)
+		}
+	}
+	if _, err := GetAsset("../sql-chart.html"); err == nil {
+		t.Fatal("GetAsset should reject path traversal")
 	}
 }
 

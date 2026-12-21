@@ -50,10 +50,12 @@ type compatibleSource interface {
 }
 
 type Config struct {
-	tools.ConfigBase `yaml:",inline"`
-	Type             string `yaml:"type" validate:"required"`
-	Source           string `yaml:"source" validate:"required"`
-	IncludeQueryMeta bool   `yaml:"includeQueryMeta,omitempty"`
+	tools.ConfigBase   `yaml:",inline"`
+	Type               string `yaml:"type" validate:"required"`
+	Source             string `yaml:"source" validate:"required"`
+	IncludeQueryMeta   bool   `yaml:"includeQueryMeta,omitempty"`
+	IncludeChartParams bool   `yaml:"includeChartParams,omitempty"`
+	ReadOnly           bool   `yaml:"readOnly,omitempty"`
 }
 
 var _ tools.ToolConfig = Config{}
@@ -73,11 +75,18 @@ func (cfg Config) Initialize(context.Context) (tools.Tool, error) {
 	allParameters := parameters.Parameters{
 		parameters.NewStringParameter("sql", "The sql to execute."),
 	}
+	if cfg.IncludeChartParams {
+		allParameters = append(allParameters, querymeta.ChartParameters()...)
+	}
+	defaultAnnotations := tools.NewDestructiveAnnotations
+	if cfg.ReadOnly {
+		defaultAnnotations = tools.NewReadOnlyAnnotations
+	}
 
 	return Tool{
 		BaseTool: tools.NewBaseTool(
 			cfg,
-			tools.GetAnnotationsOrDefault(cfg.Annotations, tools.NewDestructiveAnnotations),
+			tools.GetAnnotationsOrDefault(cfg.Annotations, defaultAnnotations),
 			tools.Manifest{Description: cfg.Description, Parameters: allParameters.Manifest(), AuthRequired: cfg.AuthRequired},
 			allParameters,
 		),
@@ -100,6 +109,16 @@ func (t Tool) Invoke(ctx context.Context, s sources.Source, params parameters.Pa
 	if !ok {
 		return nil, util.NewAgentError(fmt.Sprintf("unable to get cast %s", paramsMap["sql"]), nil)
 	}
+	if t.Cfg.IncludeChartParams {
+		if err := querymeta.ValidateChartParams(paramsMap); err != nil {
+			return nil, util.NewAgentError(err.Error(), nil)
+		}
+	}
+	if t.Cfg.ReadOnly {
+		if err := querymeta.ValidateReadOnlyChartSQL("postgres", sql); err != nil {
+			return nil, util.NewAgentError(err.Error(), nil)
+		}
+	}
 	logger, err := util.LoggerFromContext(ctx)
 	if err != nil {
 		return nil, util.NewClientServerError("error getting logger", http.StatusInternalServerError, err)
@@ -109,6 +128,19 @@ func (t Tool) Invoke(ctx context.Context, s sources.Source, params parameters.Pa
 	resp, err := source.RunSQL(ctx, sql, nil)
 	if err != nil {
 		return nil, util.ProcessGeneralError(err)
+	}
+	if t.Cfg.IncludeChartParams {
+		res, chartErr := querymeta.BuildExplicitChartResult(querymeta.Options{
+			ToolName:  t.Cfg.Name,
+			Dialect:   "postgres",
+			Statement: sql,
+			Args:      paramsMap,
+			Rows:      resp,
+		})
+		if chartErr != nil {
+			return nil, util.NewAgentError(chartErr.Error(), nil)
+		}
+		return res, nil
 	}
 	if t.Cfg.IncludeQueryMeta {
 		return querymeta.BuildStructuredResult(querymeta.Options{

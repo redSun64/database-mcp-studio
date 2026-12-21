@@ -23,10 +23,89 @@ import (
 	"strings"
 	"time"
 
+	"github.com/googleapis/mcp-toolbox/internal/studio/sqlguard"
 	"github.com/googleapis/mcp-toolbox/internal/tools"
 	"github.com/googleapis/mcp-toolbox/internal/util/orderedmap"
 	"github.com/googleapis/mcp-toolbox/internal/util/parameters"
 )
+
+const (
+	// MaxChartRows is the hard cap on rows returned by render_sql_chart.
+	MaxChartRows = 500
+	// MaxPieSlices is the hard cap on pie slices returned by render_sql_chart.
+	MaxPieSlices = 30
+)
+
+var allowedChartTypes = map[string]bool{
+	"metric": true,
+	"bar":    true,
+	"line":   true,
+	"pie":    true,
+	"table":  true,
+}
+
+// ChartParameters returns explicit chart mapping parameters appended to SQL execute tools.
+func ChartParameters() parameters.Parameters {
+	return parameters.Parameters{
+		parameters.NewStringParameter(
+			"chart_type",
+			"必填：明确指定单组件类型（metric 指标卡 / bar 柱状图 / line 折线图 / pie 饼图 / table 表格），禁止自动推断",
+			parameters.WithStringAllowedValues([]any{"metric", "bar", "line", "pie", "table"}),
+		),
+		parameters.NewStringParameter(
+			"title",
+			"必填：图表或指标卡的简洁标题",
+		),
+		parameters.NewStringParameter(
+			"x_field",
+			"X 轴或分类维度列名（chart_type 为 bar/line/pie 时必填，且必须精确匹配 SQL 结果列名；metric/table 时可留空）",
+			parameters.WithStringDefault(""),
+		),
+		parameters.NewArrayParameter(
+			"y_fields",
+			"Y 轴或数值指标列名数组（chart_type 为 metric/bar/line/pie 时必填，且每项必须精确匹配 SQL 结果列名；table 时可留空）",
+			parameters.NewStringParameter("field", "列名"),
+			parameters.WithArrayDefault([]any{}),
+		),
+		parameters.NewStringParameter(
+			"unit",
+			"可选：简短单位字符串（如 单、%、元）",
+			parameters.WithStringDefault(""),
+		),
+	}
+}
+
+// ValidateChartParams verifies explicit chart_type, title and required x/y field mapping.
+func ValidateChartParams(args map[string]any) error {
+	chartType := strings.ToLower(stringArg(args["chart_type"]))
+	if !allowedChartTypes[chartType] {
+		return fmt.Errorf("chart_type is required and must be one of metric, bar, line, pie, table (got %q)", chartType)
+	}
+	if stringArg(args["title"]) == "" {
+		return fmt.Errorf("title is required for chart rendering")
+	}
+	xField := stringArg(args["x_field"])
+	yFields := stringSliceArg(args["y_fields"])
+	switch chartType {
+	case "bar", "line", "pie":
+		if xField == "" {
+			return fmt.Errorf("chart_type=%q requires explicit non-empty x_field matching a SQL result column", chartType)
+		}
+		if len(yFields) == 0 {
+			return fmt.Errorf("chart_type=%q requires explicit non-empty y_fields matching SQL result column(s)", chartType)
+		}
+	case "metric":
+		if len(yFields) == 0 {
+			return fmt.Errorf("chart_type=\"metric\" requires explicit non-empty y_fields matching SQL result column(s)")
+		}
+	}
+	return nil
+}
+
+// ValidateReadOnlyChartSQL applies the shared read-only SQL guard before chart SQL execution.
+func ValidateReadOnlyChartSQL(dialect, sqlText string) error {
+	return sqlguard.ValidateReadOnlySQL(dialect, sqlText)
+}
 
 // ColumnMeta describes the inferred basic schema of a result column.
 type ColumnMeta struct {
@@ -58,8 +137,58 @@ func SecureParamNames(groups ...parameters.Parameters) map[string]bool {
 	return out
 }
 
+// BuildExplicitChartResult validates explicit chart parameters and result columns,
+// enforces result caps, and attaches the widget mapping to structuredContent.
+func BuildExplicitChartResult(opts Options) (tools.StructuredToolResult, error) {
+	if err := ValidateChartParams(opts.Args); err != nil {
+		return tools.StructuredToolResult{}, err
+	}
+	res := BuildStructuredResult(opts)
+	sliceRows, _ := res.StructuredContent["rows"].([]any)
+	if len(sliceRows) > MaxChartRows {
+		return tools.StructuredToolResult{}, fmt.Errorf("render_sql_chart supports at most %d rows (got %d); add LIMIT or aggregate in SQL", MaxChartRows, len(sliceRows))
+	}
+	chartType := strings.ToLower(stringArg(opts.Args["chart_type"]))
+	if chartType == "pie" && len(sliceRows) > MaxPieSlices {
+		return tools.StructuredToolResult{}, fmt.Errorf("pie chart supports at most %d slices (got %d); aggregate or use LIMIT in SQL", MaxPieSlices, len(sliceRows))
+	}
+	cols, _ := res.StructuredContent["columns"].([]ColumnMeta)
+	if len(sliceRows) > 0 {
+		colSet := make(map[string]bool, len(cols))
+		colNames := make([]string, 0, len(cols))
+		for _, c := range cols {
+			colSet[c.Name] = true
+			colNames = append(colNames, c.Name)
+		}
+		if xField := stringArg(opts.Args["x_field"]); xField != "" && !colSet[xField] {
+			return tools.StructuredToolResult{}, fmt.Errorf("x_field %q not found in SQL result columns %v", xField, colNames)
+		}
+		for _, yField := range stringSliceArg(opts.Args["y_fields"]) {
+			if !colSet[yField] {
+				return tools.StructuredToolResult{}, fmt.Errorf("y_fields entry %q not found in SQL result columns %v", yField, colNames)
+			}
+		}
+	}
+
+	yFields := stringSliceArg(opts.Args["y_fields"])
+	if yFields == nil {
+		yFields = []string{}
+	}
+	widget := map[string]any{
+		"type":    chartType,
+		"title":   stringArg(opts.Args["title"]),
+		"xField":  stringArg(opts.Args["x_field"]),
+		"yFields": yFields,
+	}
+	if unit := stringArg(opts.Args["unit"]); unit != "" {
+		widget["unit"] = unit
+	}
+	res.StructuredContent["widget"] = widget
+	return res, nil
+}
+
 // BuildStructuredResult wraps raw SQL rows in a StructuredToolResult carrying rows,
-// inferred column types, and executed SQL metadata (without template statement or UI widgets).
+// inferred column types, and minimal executed SQL metadata.
 func BuildStructuredResult(opts Options) tools.StructuredToolResult {
 	sliceRows, ok := opts.Rows.([]any)
 	if !ok {
@@ -71,8 +200,6 @@ func BuildStructuredResult(opts Options) tools.StructuredToolResult {
 	}
 
 	cols := inferColumns(sliceRows)
-	safeArgs := sanitizeArgs(opts.Args, opts.SecureParams)
-
 	safeParams := unwrapNamedParams(opts.Params)
 	if safeParams == nil {
 		safeParams = []any{}
@@ -80,7 +207,7 @@ func BuildStructuredResult(opts Options) tools.StructuredToolResult {
 
 	executedSQL := strings.TrimSpace(opts.Statement)
 	if len(opts.SecureParams) > 0 {
-		// Strip bound values and resolved SQL when auth/secure bindings are present.
+		// Strip resolved SQL and all bound parameter values when secure bindings are present.
 		safeParams = []any{}
 		executedSQL = ""
 	} else if executedSQL != "" && len(opts.Params) > 0 {
@@ -88,29 +215,28 @@ func BuildStructuredResult(opts Options) tools.StructuredToolResult {
 	}
 
 	queryMeta := map[string]any{
-		"dialect":   opts.Dialect,
-		"sql":       executedSQL,
-		"params":    safeParams,
-		"arguments": safeArgs,
+		"dialect": opts.Dialect,
+		"sql":     executedSQL,
 	}
-	if opts.ToolName != "" {
-		queryMeta["toolName"] = opts.ToolName
+	if len(opts.SecureParams) == 0 && len(safeParams) > 0 {
+		queryMeta["params"] = safeParams
 	}
 
 	contentItems := make([]any, 0, len(sliceRows)+1)
 	contentItems = append(contentItems, sliceRows...)
-	contentItems = append(contentItems, map[string]any{
-		"__queryMeta__": queryMeta,
-		"rowCount":      len(sliceRows),
-	})
+	if executedSQL != "" {
+		contentItems = append(contentItems, map[string]any{
+			"sql":      executedSQL,
+			"rowCount": len(sliceRows),
+		})
+	}
 
 	return tools.StructuredToolResult{
 		Content: contentItems,
 		StructuredContent: map[string]any{
-			"rows":     sliceRows,
-			"rowCount": len(sliceRows),
-			"columns":  cols,
-			"query":    queryMeta,
+			"rows":    sliceRows,
+			"columns": cols,
+			"query":   queryMeta,
 		},
 	}
 }
@@ -131,10 +257,10 @@ func unwrapNamedParams(params []any) []any {
 }
 
 var (
-	pgPlaceholderRe     = regexp.MustCompile(`\$(\d+)\b`)
-	sqliteIndexedRe     = regexp.MustCompile(`\?(\d+)\b`)
-	mssqlPositionalRe   = regexp.MustCompile(`(?i)@p(\d+)\b`)
-	mssqlNamedParamRe   = regexp.MustCompile(`@([A-Za-z_][A-Za-z0-9_]*)\b`)
+	pgPlaceholderRe   = regexp.MustCompile(`\$(\d+)\b`)
+	sqliteIndexedRe   = regexp.MustCompile(`\?(\d+)\b`)
+	mssqlPositionalRe = regexp.MustCompile(`(?i)@p(\d+)\b`)
+	mssqlNamedParamRe = regexp.MustCompile(`@([A-Za-z_][A-Za-z0-9_]*)\b`)
 )
 
 func formatInlineSQL(dialect, sqlText string, params []any) string {
@@ -220,17 +346,6 @@ func formatSQLLiteral(v any) string {
 		escaped := strings.NewReplacer("\\", "\\\\", "'", "''").Replace(fmt.Sprint(val))
 		return "'" + escaped + "'"
 	}
-}
-
-func sanitizeArgs(args map[string]any, secure map[string]bool) map[string]any {
-	clean := make(map[string]any, len(args))
-	for k, v := range args {
-		if secure[k] {
-			continue
-		}
-		clean[k] = v
-	}
-	return clean
 }
 
 func inferColumns(rows []any) []ColumnMeta {
@@ -322,4 +437,40 @@ func looksLikeNumericString(val string) bool {
 	}
 	f, err := strconv.ParseFloat(s, 64)
 	return err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
+}
+
+func stringArg(v any) string {
+	if s, ok := v.(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return ""
+}
+
+func stringSliceArg(v any) []string {
+	var out []string
+	seen := make(map[string]bool)
+	add := func(raw string) {
+		s := strings.TrimSpace(raw)
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	switch items := v.(type) {
+	case []string:
+		for _, s := range items {
+			add(s)
+		}
+	case []any:
+		for _, item := range items {
+			if s, ok := item.(string); ok {
+				add(s)
+			}
+		}
+	case string:
+		for _, part := range strings.Split(items, ",") {
+			add(part)
+		}
+	}
+	return out
 }

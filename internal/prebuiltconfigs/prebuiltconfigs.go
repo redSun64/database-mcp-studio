@@ -24,6 +24,8 @@ import (
 var (
 	//go:embed tools/*.yaml
 	prebuiltConfigsFS embed.FS
+	//go:embed assets/*.html
+	prebuiltAssetsFS embed.FS
 
 	// Map of sources to their prebuilt tools
 	prebuiltToolYAMLs map[string][]byte
@@ -54,6 +56,19 @@ func Get(prebuiltSourceConfig string) ([]byte, error) {
 		}
 		errMsg := fmt.Errorf("prebuilt source tool for '%s' not found. %s", prebuiltSourceConfig, prebuiltHelpSuffix)
 		return nil, errMsg
+	}
+	return content, nil
+}
+
+// GetAsset returns an embedded prebuilt UI asset such as sql-chart.html.
+func GetAsset(name string) ([]byte, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || strings.ContainsAny(name, "/\\") || name == "." || name == ".." {
+		return nil, fmt.Errorf("invalid prebuilt asset name %q", name)
+	}
+	content, err := prebuiltAssetsFS.ReadFile(path.Join("assets", name))
+	if err != nil {
+		return nil, fmt.Errorf("prebuilt asset %q not found: %w", name, err)
 	}
 	return content, nil
 }

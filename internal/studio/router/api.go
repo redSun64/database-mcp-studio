@@ -1302,7 +1302,8 @@ func (h *APIHandler) upsertEndpoint(w http.ResponseWriter, r *http.Request) {
 		}
 		policy := catalog.ParsePolicy(sourceRow.PolicyJSON)
 		sem := catalog.PrebuiltToolPolicy(pb.ToolName, "")
-		if err := catalog.AuthorizeTool(product, policy, callerPermissions(r.Context()), sem, false); err != nil {
+		readOnlySatisfied := strings.EqualFold(strings.TrimSpace(pb.ToolName), studioconfig.RenderSQLChartToolName) && sem.ReadOnly == catalog.ReadOnlySQLVerified
+		if err := catalog.AuthorizeTool(product, policy, callerPermissions(r.Context()), sem, readOnlySatisfied); err != nil {
 			writeError(w, r, http.StatusBadRequest, err.Error())
 			return
 		}

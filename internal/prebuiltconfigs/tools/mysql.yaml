@@ -31,6 +31,19 @@ source: mysql-source
 description: Use this tool to execute SQL.
 ---
 kind: tool
+name: render_sql_chart
+type: mysql-execute-sql
+source: mysql-source
+includeQueryMeta: true
+includeChartParams: true
+readOnly: true
+description: |
+  执行单条只读 SQL 并渲染单个可视化图表（指标卡/柱状图/折线图/饼图/表格），
+  同时返回精简 SQL 与图表配置便于业务侧物化。
+  数据探索或纯文本回答请优先使用 execute_sql；仅在需要向用户展示最终图表时调用本工具。
+  调用时必须显式传入 chart_type（禁止 auto）、title，以及与 SQL 返回列名精确匹配的 x_field / y_fields。
+---
+kind: tool
 name: list_active_queries
 type: mysql-list-active-queries
 source: mysql-source
