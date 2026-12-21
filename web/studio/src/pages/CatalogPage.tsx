@@ -128,7 +128,7 @@ export function CatalogPage({
       )}
       {kind === "connections" ? (
         rows.length ? (
-          <div className="resource-grid source-list">
+          <div className="card-grid source-list">
             {rows.map(raw => {
               const src = raw as typeof config.connections[number];
               const related = linked(config, "connections", src.name);

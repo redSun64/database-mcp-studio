@@ -1314,6 +1314,7 @@ export const english = {
   "没有匹配的数据库类型": "No matching database types",
   "已选择": "Selected",
   "未选择": "None",
+  "请选择一个数据库类型": "Select a database type",
   "当前筛选中不可见": "hidden by current filter",
   "下一步": "Next",
   "当前版本未包含该驱动，请等待后续版本提供。": "This build does not include the driver. Please wait for a future release.",

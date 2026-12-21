@@ -132,7 +132,7 @@ export function WorkspaceSelectPage({
   return (
     <main className="min-h-screen bg-muted/30">
       <header className="border-b bg-background">
-        <div className="mx-auto flex h-14 w-full sm:px-[3vw] items-center justify-between gap-3 px-4">
+        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-2.5">
             <img className="size-8" src={new URL("../studio-icon.svg?no-inline", import.meta.url).href} alt="" />
             <div className="leading-tight">
@@ -144,7 +144,7 @@ export function WorkspaceSelectPage({
         </div>
       </header>
 
-      <div className="mx-auto w-full sm:px-[3vw] space-y-6 px-4 py-8">
+      <div className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6 lg:px-8">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <h1 className="text-xl font-semibold tracking-tight">{msg("选择工作空间")}</h1>
@@ -199,7 +199,7 @@ export function WorkspaceSelectPage({
         ) : list.length === 0 ? (
           <p className="rounded-lg border border-dashed p-8 text-center text-xs text-muted-foreground">{msg("没有匹配的工作空间")}</p>
         ) : (
-          <div className="resource-grid">
+          <div className="card-grid">
             {list.map((ws) => {
               const active = ws.status === "active";
               return (

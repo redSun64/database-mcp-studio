@@ -243,8 +243,16 @@ export function SourcePicker({
       <footer className="conn-picker-foot">
         <div className="conn-foot-info">
           <span className="conn-foot-selected">
-            {selectedLabel ? <>{msg("已选择")} <strong>{selectedLabel}</strong></> : msg("未选择")}
-            {selectedProduct && !selectedVisible && <em className="ml-2 text-xs text-muted-foreground">{msg("当前筛选中不可见")}</em>}
+            {selectedLabel ? (
+              <>
+                {selectedProduct && <SourceIcon type={selectedProduct.id} />}
+                <span className="text-muted-foreground">{msg("已选择")}</span>
+                <strong className="truncate">{selectedLabel}</strong>
+              </>
+            ) : (
+              <span className="conn-foot-placeholder">{msg("请选择一个数据库类型")}</span>
+            )}
+            {selectedProduct && !selectedVisible && <em className="text-xs text-muted-foreground">{msg("当前筛选中不可见")}</em>}
           </span>
           {notice && <span className="conn-foot-notice" role="alert">{notice}</span>}
         </div>
