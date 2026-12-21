@@ -238,7 +238,8 @@ func TestRenderSQLChartReadOnlyPolicy(t *testing.T) {
 		t.Fatalf("guarded chart tool changed data: label=%s amount=%d", label, amount)
 	}
 
-	// execute_sql must still be rejected by the read-only source policy (at endpoint save or publish).
+	// Prebuilt execute_sql is also read-only guarded and allowed on read-only sources,
+	// rejecting write/DDL/multi-statement SQL at runtime.
 	code, res := doJSON(t, client, http.MethodPost, baseURL+"/api/v1/workspaces/ro/endpoints", admin, map[string]any{
 		"slug": "exec_ep", "name": "Exec", "authMode": "none",
 		"toolNames": []string{},
@@ -246,14 +247,24 @@ func TestRenderSQLChartReadOnlyPolicy(t *testing.T) {
 			{"sourceName": "ro_db", "toolName": "execute_sql", "name": "execute_sql"},
 		},
 	})
-	if code == http.StatusOK {
-		code, res = doJSON(t, client, http.MethodPost, baseURL+"/api/v1/workspaces/ro/publish", admin, map[string]any{"message": "try execute"})
+	if code != http.StatusOK {
+		t.Fatalf("saving read-only prebuilt execute_sql failed: %d %v", code, res)
 	}
-	if code == http.StatusOK {
-		t.Fatalf("publishing execute_sql on read-only source should fail: %v", res)
+	publishWorkspace(t, client, baseURL, admin, "ro")
+	code, execOK := doMCP(t, client, baseURL+"/mcp/ro/exec_ep", "", "tools/call", map[string]any{
+		"name": "execute_sql", "arguments": map[string]any{"sql": "SELECT label, amount FROM stats"},
+	})
+	if code != http.StatusOK || execOK["error"] != nil {
+		t.Fatalf("read-only execute_sql SELECT failed: %d %v", code, execOK)
 	}
-	if !strings.Contains(strings.ToLower(mustJSON(res)), "policy") && !strings.Contains(strings.ToLower(mustJSON(res)), "read") {
-		t.Fatalf("expected policy rejection mentioning read-only policy: %v", res)
+	for _, badSQL := range []string{"DELETE FROM stats", "UPDATE stats SET amount = 1", "INSERT INTO stats VALUES ('X', 9)", "DROP TABLE stats", "SELECT 1; DELETE FROM stats"} {
+		code, execBad := doMCP(t, client, baseURL+"/mcp/ro/exec_ep", "", "tools/call", map[string]any{
+			"name": "execute_sql", "arguments": map[string]any{"sql": badSQL},
+		})
+		resMap, _ := execBad["result"].(map[string]any)
+		if code != http.StatusOK || (execBad["error"] == nil && resMap["isError"] != true) {
+			t.Fatalf("read-only execute_sql did not reject %q: code=%d res=%v", badSQL, code, execBad)
+		}
 	}
 }
 

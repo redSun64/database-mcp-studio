@@ -258,7 +258,8 @@ func TestToolOperationSemanticsConsistent(t *testing.T) {
 		t.Fatalf("unproven Neo4j Cypher debug was not rejected: %d %v", code, res)
 	}
 
-	// Prebuilt execute_sql is rejected on read-only source endpoints.
+	// Prebuilt execute_sql is now read-only guarded, so it is allowed on read-only source endpoints;
+	// custom sqlite-execute-sql tools remain rejected by the read-only source policy.
 	dbFile := seedOrdersDB(t, "ops.db", "OPS")
 	code, res = doJSON(t, client, http.MethodPost, base+"/api/v1/workspaces/ops/sources", admin, map[string]any{
 		"name": "sqlite_db", "type": "sqlite", "config": map[string]any{"database": filepath.ToSlash(dbFile)},
@@ -271,8 +272,15 @@ func TestToolOperationSemanticsConsistent(t *testing.T) {
 		"slug": "readonly-ep", "name": "RO", "toolNames": []string{}, "authMode": "token",
 		"prebuiltTools": []map[string]any{{"sourceName": "sqlite_db", "toolName": "execute_sql"}},
 	})
+	if code != http.StatusOK {
+		t.Fatalf("read-only prebuilt execute_sql should be accepted on read-only source: %d %v", code, res)
+	}
+	code, res = doJSON(t, client, http.MethodPost, base+"/api/v1/workspaces/ops/tools", admin, map[string]any{
+		"name": "unsafe_exec", "type": "sqlite-execute-sql", "sourceName": "sqlite_db",
+		"description": "arbitrary sql", "config": map[string]any{},
+	})
 	if code != http.StatusBadRequest || !strings.Contains(fmt.Sprint(res), "policy") {
-		t.Fatalf("prebuilt execute_sql accepted on read-only source: %d %v", code, res)
+		t.Fatalf("custom sqlite-execute-sql accepted on read-only source: %d %v", code, res)
 	}
 }
 

@@ -32,7 +32,15 @@ const (
 	BuiltinChartAssetName = "sql-chart.html"
 	// RenderSQLChartToolName is the preset chart tool template name.
 	RenderSQLChartToolName = "render_sql_chart"
+	// ExecuteSQLToolName is the preset dynamic read-only SQL tool template name.
+	ExecuteSQLToolName = "execute_sql"
 )
+
+// IsReadOnlyPrebuiltSQLTool reports whether a prebuilt tool template enforces runtime read-only SQL validation.
+func IsReadOnlyPrebuiltSQLTool(toolName string) bool {
+	name := strings.ToLower(strings.TrimSpace(toolName))
+	return name == RenderSQLChartToolName || name == ExecuteSQLToolName
+}
 
 // EffectiveName returns the MCP tool name exposed by this binding.
 func (b PrebuiltToolBinding) EffectiveName() string {
@@ -84,10 +92,10 @@ var prebuiltUIMeta = map[string]struct {
 		ReadOnly: true,
 	},
 	"execute_sql": {
-		Label:    "执行任意 SQL (execute_sql)",
+		Label:    "执行只读 SQL (execute_sql)",
 		Category: "query",
-		DescZH:   "允许模型按需编写并执行动态 SQL 语句（建议配合只读权限使用）",
-		ReadOnly: false,
+		DescZH:   "允许模型按需编写并执行动态只读 SQL 查询（执行前强制只读校验）",
+		ReadOnly: true,
 	},
 	"render_sql_chart": {
 		Label:    "SQL 图表渲染 (render_sql_chart)",

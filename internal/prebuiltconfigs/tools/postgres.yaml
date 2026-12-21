@@ -27,7 +27,8 @@ kind: tool
 name: execute_sql
 type: postgres-execute-sql
 source: postgresql-source
-description: Use this tool to execute a single SQL statement.
+readOnly: true
+description: Use this tool to execute a single read-only SQL query.
 ---
 kind: tool
 name: render_sql_chart

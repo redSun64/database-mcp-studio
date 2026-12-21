@@ -21,7 +21,8 @@ kind: tool
 name: execute_sql
 type: sqlite-execute-sql
 source: sqlite-source
-description: Use this tool to execute SQL.
+readOnly: true
+description: Use this tool to execute a single read-only SQL query.
 ---
 kind: tool
 name: render_sql_chart

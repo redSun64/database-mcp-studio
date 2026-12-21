@@ -22,6 +22,7 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2"
 	yaml "github.com/goccy/go-yaml"
 	"github.com/googleapis/mcp-toolbox/internal/sources"
+	"github.com/googleapis/mcp-toolbox/internal/studio/sqlguard"
 	"github.com/googleapis/mcp-toolbox/internal/tools"
 	"github.com/googleapis/mcp-toolbox/internal/util"
 	"github.com/googleapis/mcp-toolbox/internal/util/parameters"
@@ -51,6 +52,7 @@ type Config struct {
 	tools.ConfigBase `yaml:",inline"`
 	Type             string `yaml:"type" validate:"required"`
 	Source           string `yaml:"source" validate:"required"`
+	ReadOnly         bool   `yaml:"readOnly,omitempty"`
 }
 
 var _ tools.ToolConfig = Config{}
@@ -79,10 +81,15 @@ func (cfg Config) Initialize(context.Context) (tools.Tool, error) {
 	)
 	params := parameters.Parameters{sqlParameter, queryParamsParameter}
 
+	defaultAnnotations := tools.NewDestructiveAnnotations
+	if cfg.ReadOnly {
+		defaultAnnotations = tools.NewReadOnlyAnnotations
+	}
+
 	return Tool{
 		BaseTool: tools.NewBaseTool(
 			cfg,
-			tools.GetAnnotationsOrDefault(cfg.Annotations, tools.NewDestructiveAnnotations),
+			tools.GetAnnotationsOrDefault(cfg.Annotations, defaultAnnotations),
 			tools.Manifest{Description: cfg.Description, Parameters: params.Manifest(), AuthRequired: cfg.AuthRequired},
 			params,
 		),
@@ -116,6 +123,11 @@ func (t Tool) Invoke(ctx context.Context, s sources.Source, params parameters.Pa
 	sql, ok := paramsMap["sql"].(string)
 	if !ok {
 		return nil, util.NewAgentError(fmt.Sprintf("unable to cast sql parameter %s", paramsMap["sql"]), nil)
+	}
+	if t.Cfg.ReadOnly {
+		if err := sqlguard.ValidateReadOnlySQL("clickhouse", sql); err != nil {
+			return nil, util.NewAgentError(err.Error(), nil)
+		}
 	}
 	queryParams, err := toQueryParameters(paramsMap["params"])
 	if err != nil {

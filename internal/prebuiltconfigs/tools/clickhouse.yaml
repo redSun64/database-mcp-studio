@@ -25,7 +25,8 @@ kind: tool
 name: execute_sql
 type: clickhouse-execute-sql
 source: clickhouse-source
-description: Use this tool to execute SQL.
+readOnly: true
+description: Use this tool to execute a single read-only SQL query.
 ---
 kind: tool
 name: list_databases

@@ -191,8 +191,17 @@ func TestOperationMapping(t *testing.T) {
 			t.Errorf("OperationForToolType(%q)=%q want %q", toolType, got, want)
 		}
 	}
-	if got := catalog.OperationForPrebuiltTool("execute_sql", "sqlite-execute-sql"); got != catalog.CapExecute {
+	if got := catalog.OperationForPrebuiltTool("execute_sql", "sqlite-execute-sql"); got != catalog.CapQuery {
 		t.Fatalf("prebuilt execute_sql mapped to %q", got)
+	}
+	if sem := catalog.PrebuiltToolPolicy("execute_sql", "sqlite-execute-sql"); sem.ReadOnly != catalog.ReadOnlySQLVerified {
+		t.Fatalf("prebuilt execute_sql readOnly=%q want %q", sem.ReadOnly, catalog.ReadOnlySQLVerified)
+	}
+	if got := catalog.OperationForPrebuiltTool("render_sql_chart", "sqlite-execute-sql"); got != catalog.CapQuery {
+		t.Fatalf("prebuilt render_sql_chart mapped to %q", got)
+	}
+	if got := catalog.OperationForPrebuiltTool("custom_exec", "sqlite-execute-sql"); got != catalog.CapExecute {
+		t.Fatalf("custom execute-sql mapped to %q want %q", got, catalog.CapExecute)
 	}
 	if got := catalog.OperationForPrebuiltTool("list_tables", "mysql-list-tables"); got != catalog.CapSchema {
 		t.Fatalf("prebuilt list_tables mapped to %q", got)
